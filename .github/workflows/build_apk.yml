@@ -2,96 +2,72 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [ "main" ]
   workflow_dispatch:
 
-env:
-  # Version Godot utilisée pour l'export (à aligner avec ton projet)
-  GODOT_VERSION: "4.7.2"
-  # Nom du preset d'export dans export_presets.cfg
-  PRESET: "Android"
-  # Dossier du projet Godot (racine du dépôt)
-  PROJECT_DIR: "."
-
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java JDK
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
+          distribution: 'temurin'
+          java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Download Godot + export templates
         run: |
-          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          wget -q "${BASE}/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          wget -q "${BASE}/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
-          unzip -q "Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          chmod +x "Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          sudo mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
-          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
-          unzip -q "Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -d /tmp/tpl
-          mv /tmp/tpl/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/
+          export ANDROID_SDK_ROOT=$HOME/android-sdk
+          mkdir -p $ANDROID_SDK_ROOT/cmdline-tools
+          cd $ANDROID_SDK_ROOT/cmdline-tools
+          wget https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdline-tools.zip
+          unzip cmdline-tools.zip
+          mv cmdline-tools latest
+          export PATH=$PATH:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin
+          yes | sdkmanager --licenses
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Download Godot 4.7.2
+        run: |
+          wget https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip
+          unzip Godot_v4.7.2-stable_linux.x86_64.zip
+          mv Godot_v4.7.2-stable_linux.x86_64 godot
+          chmod +x godot
+
+      - name: Download Godot Export Templates
+        run: |
+          wget https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz
+          mkdir -p ~/.local/share/godot/export_templates
+          unzip Godot_v4.7.2-stable_export_templates.tpz -d ~/.local/share/godot/export_templates/
+          mv ~/.local/share/godot/export_templates/templates ~/.local/share/godot/export_templates/4.7.2.stable
 
       - name: Restore release keystore from secret
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "ERROR: Le secret ANDROID_KEYSTORE_BASE64 n'est pas défini."
-            echo "Ajoute-le dans GitHub: Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$GITHUB_WORKSPACE/release.keystore"
-
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          
       - name: Configure Godot editor settings (Android SDK + keystore)
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
         run: |
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "Android SDK: $SDK"
           mkdir -p ~/.config/godot
-          # Godot 4.x peut lire selon la version mineure ; on écrit les deux noms
-          for f in editor_settings-4.7.tres editor_settings-4.tres; do
-            cat > ~/.config/godot/$f <<EOF
+          cat > ~/.config/godot/editor_settings-4.7.tres << EOF
           [gd_resource type="EditorSettings" format=3]
-
           [resource]
-          export/android/android_sdk_path = "$SDK"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$GITHUB_WORKSPACE/release.keystore"
-          export/android/debug_keystore_user = "$ANDROID_KEYSTORE_USER"
-          export/android/debug_keystore_pass = "$ANDROID_KEYSTORE_PASSWORD"
+          export/android/android_sdk_path = "$HOME/android-sdk"
+          export/android/keystore_path = "$GITHUB_WORKSPACE/release.keystore"
+          export/android/keystore_user = "${{ secrets.ANDROID_KEYSTORE_USER }}"
+          export/android/keystore_password = "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
           EOF
-          done
 
       - name: Import project
-        run: godot --headless --path "$PROJECT_DIR" --import || true
+        run: |
+          ./godot --headless --editor --quit
 
       - name: Export release APK
-        env:
-          # Variables lues par Godot pour la signature release
-          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/release.keystore
-          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
-          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          # Fallback debug (selon config du preset/export)
-          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/release.keystore
-          GODOT_ANDROID_KEYSTORE_DEBUG_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
-          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           mkdir -p build
-          godot --headless --path "$PROJECT_DIR" --export-release "$PRESET" "$GITHUB_WORKSPACE/build/monjeu.apk"
-          ls -lh build
+          ./godot --headless --export-release "Android" build/monjeu.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
