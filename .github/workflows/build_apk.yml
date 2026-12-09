@@ -44,10 +44,10 @@ jobs:
           unzip Godot_v4.7.2-stable_export_templates.tpz -d ~/.local/share/godot/export_templates/
           mv ~/.local/share/godot/export_templates/templates ~/.local/share/godot/export_templates/4.7.2.stable
 
-      - name: Restore release keystore from secret
+      - name: Generate debug keystore
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
-          
+          keytool -genkeypair -v -keystore $GITHUB_WORKSPACE/debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+
       - name: Configure Godot editor settings (Android SDK + keystore)
         run: |
           mkdir -p ~/.config/godot
@@ -55,19 +55,23 @@ jobs:
           [gd_resource type="EditorSettings" format=3]
           [resource]
           export/android/android_sdk_path = "$HOME/android-sdk"
-          export/android/keystore_path = "$GITHUB_WORKSPACE/release.keystore"
-          export/android/keystore_user = "${{ secrets.ANDROID_KEYSTORE_USER }}"
-          export/android/keystore_password = "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
+          export/android/debug_keystore = "$GITHUB_WORKSPACE/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
           EOF
 
       - name: Import project
         run: |
           ./godot --headless --editor --quit
 
-      - name: Export release APK
+      - name: Export debug APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
         run: |
           mkdir -p build
-          ./godot --headless --export-release "Android" build/monjeu.apk --keystore $GITHUB_WORKSPACE/release.keystore --keystore-user ${{ secrets.ANDROID_KEYSTORE_USER }} --keystore-pass ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ./godot --headless --export-debug "Android" build/monjeu.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
