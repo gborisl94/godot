@@ -16,7 +16,7 @@ func _ready():
 											sol.add_child(mesh_sol)
 												sol.add_child(col_sol)
 													add_child(sol)
-													
+
 														# 2. Création du JOUEUR
 															joueur = CharacterBody3D.new()
 																joueur.position = Vector3(0, 2, 0)
@@ -27,7 +27,7 @@ func _ready():
 																					# 3.Canew()
 																						amera.n = Vector3(0, 6, 10mertion_de Vector, 0)
 																							ra)
-																							
+
 																								#ae l LUMRE
 																								ioight3D.lumiererees = (-45, -ald(lumisics_pdelta)nr.is_o():
 																											elocit.8 * d

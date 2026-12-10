@@ -59,8 +59,17 @@ func _ready():
 	env_node.environment = env
 	add_child(env_node)
 
+	# S'assurer que la NavigationRegion3D existe (doit exister avant de créer sol/caisses,
+	# car le bake du NavMesh parse les enfants de la NavigationRegion3D)
+	var nav_region: NavigationRegion3D = get_node_or_null("NavigationRegion3D")
+	if nav_region == null:
+		nav_region = NavigationRegion3D.new()
+		nav_region.name = "NavigationRegion3D"
+		add_child(nav_region)
+
 	# Sol : utiliser le nœud de scène s'il existe (pour le bake NavMesh), sinon le créer en code
-	var sol: StaticBody3D = get_node_or_null("NavigationRegion3D/Sol")
+	# IMPORTANT : le sol doit être enfant de la NavigationRegion3D pour être pris en compte par le bake.
+	var sol: StaticBody3D = nav_region.get_node_or_null("Sol")
 	if sol == null:
 		sol = StaticBody3D.new()
 		sol.name = "Sol"
@@ -73,7 +82,7 @@ func _ready():
 		col_sol.shape.size = Vector3(500, 1, 500)
 		sol.add_child(mesh_sol)
 		sol.add_child(col_sol)
-		add_child(sol)
+		nav_region.add_child(sol)
 	# Appliquer le matériau damier au sol (scène ou code)
 	var mesh_sol_node: MeshInstance3D = sol.get_node_or_null("MeshSol")
 	if mesh_sol_node == null:
@@ -96,10 +105,11 @@ func _ready():
 		mesh_sol_node.material_override = mat_sol
 
 	# Caisses de protection : utiliser les nœuds de scène s'ils existent (pour le bake NavMesh), sinon les créer
-	if get_node_or_null("NavigationRegion3D/Caisse1") == null:
-		_creer_caisses()
+	# IMPORTANT : les caisses doivent être enfants de la NavigationRegion3D pour être "gravées" dans le NavMesh.
+	if nav_region.get_node_or_null("Caisse1") == null:
+		_creer_caisses(nav_region)
 
-	# NavigationRegion3D + NavMesh (simple, plane sur le sol)
+	# NavigationRegion3D + NavMesh (bake avec prise en compte des caisses/sol)
 	_creer_navigation()
 
 	# Joueur
@@ -343,37 +353,38 @@ func _set_dir(nom: String, val: bool) -> void:
 		"bas": bouton_bas = val
 
 func _creer_navigation():
-	# Utilise la NavigationRegion3D de la scène si elle existe déjà (NavMesh baké dans l'éditeur/scene).
-	# Sinon, crée un NavMesh simple de secours (sans contournement des caisses).
-	var existing := get_node_or_null("NavigationRegion3D")
-	if existing is NavigationRegion3D:
-		var nav_region_existing := existing as NavigationRegion3D
-		if nav_region_existing.navigation_mesh != null and nav_region_existing.navigation_mesh.get_polygon_count() > 0:
-			print("NavigationRegion3D existante détectée (NavMesh baké, polygones=", nav_region_existing.navigation_mesh.get_polygon_count(), ")")
-			return
-		# Présente mais sans mesh : on bake à partir de la géométrie de scène
-		print("NavigationRegion3D existante sans NavMesh valide, bake en cours...")
-		nav_region_existing.bake_navigation_mesh()
-		return
+	# Récupère ou crée la NavigationRegion3D.
+	var nav_region: NavigationRegion3D = get_node_or_null("NavigationRegion3D")
+	if nav_region == null:
+		nav_region = NavigationRegion3D.new()
+		nav_region.name = "NavigationRegion3D"
+		add_child(nav_region)
 
-	var nav_region = NavigationRegion3D.new()
-	nav_region.name = "NavigationRegion3D"
-	var nav_mesh = NavigationMesh.new()
-	# Géométrie simple : un plan sur la zone de jeu (fallback)
-	var vertices = PackedVector3Array([
-		Vector3(-249.5, 0.1, -249.5),
-		Vector3(249.5, 0.1, -249.5),
-		Vector3(249.5, 0.1, 249.5),
-		Vector3(-249.5, 0.1, 249.5),
-	])
-	var polygons = []
-	polygons.append(PackedInt32Array([0, 1, 2]))
-	polygons.append(PackedInt32Array([0, 2, 3]))
-	nav_mesh.vertices = vertices
-	nav_mesh.add_polygon(polygons[0])
-	nav_mesh.add_polygon(polygons[1])
-	nav_region.navigation_mesh = nav_mesh
-	add_child(nav_region)
+	# Crée/configure le NavigationMesh.
+	var nav_mesh: NavigationMesh = nav_region.navigation_mesh
+	if nav_mesh == null:
+		nav_mesh = NavigationMesh.new()
+		nav_region.navigation_mesh = nav_mesh
+
+	# IMPORTANT : bake à partir de la géométrie réelle (sol + caisses) pour que les
+	# ennemis contournent les caisses. Les caisses/sol doivent être des enfants de
+	# la NavigationRegion3D (voir _ready / _creer_caisses).
+	# On parse les STATIC COLLIDERS (StaticBody3D + CollisionShape3D) des enfants.
+	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
+	nav_mesh.geometry_source_geometry_mode = NavigationMesh.SOURCE_GEOMETRY_ROOT_NODE_CHILDREN
+	nav_mesh.cell_size = 0.25
+	nav_mesh.cell_height = 0.2
+	nav_mesh.agent_height = 1.8
+	nav_mesh.agent_radius = 0.7
+	nav_mesh.agent_max_climb = 0.5
+	nav_mesh.agent_max_slope = 45.0
+	# Limiter la zone de bake pour éviter un bake trop lourd sur un sol 500x500.
+	nav_mesh.filter_baking_aabb = AABB(Vector3(-30, -1, -30), Vector3(60, 4, 60))
+	nav_mesh.filter_baking_aabb_offset = Vector3.ZERO
+
+	print("Bake NavMesh: démarrage (enfants de NavigationRegion3D=", nav_region.get_child_count(), ")")
+	nav_region.bake_navigation_mesh()
+	print("Bake NavMesh: terminé, polygones=", nav_mesh.get_polygon_count())
 
 func _creer_joystick(canvas: CanvasLayer):
 	joystick_base = TextureRect.new()
@@ -438,7 +449,8 @@ func _update_joystick_from_pos(pos: Vector2):
 func _is_in_joystick_area(pos: Vector2) -> bool:
 	return pos.distance_to(joystick_center) <= joystick_radius * 1.6
 
-func _creer_caisses():
+func _creer_caisses(parent: Node = null):
+	var cible_parent: Node = parent if parent != null else self
 	var caisses = [
 		{"pos": Vector3(-4, 1, 2), "size": Vector3(2, 2, 2)},
 		{"pos": Vector3(4, 0.75, 3), "size": Vector3(1.5, 1.5, 1.5)},
@@ -446,8 +458,10 @@ func _creer_caisses():
 		{"pos": Vector3(5, 0.75, -1), "size": Vector3(1.5, 1.5, 1.5)},
 		{"pos": Vector3(0, 1, 4), "size": Vector3(2, 2, 2)}
 	]
+	var idx := 1
 	for c in caisses:
 		var caisse = StaticBody3D.new()
+		caisse.name = "Caisse%d" % idx
 		caisse.position = c["pos"]
 		caisse.add_to_group("decors")
 		var mesh = MeshInstance3D.new()
@@ -463,7 +477,8 @@ func _creer_caisses():
 		col.shape = shape
 		caisse.add_child(mesh)
 		caisse.add_child(col)
-		add_child(caisse)
+		cible_parent.add_child(caisse)
+		idx += 1
 
 func _creer_cibles():
 	var positions = [
