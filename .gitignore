@@ -1,3 +1,8 @@
 .godot/
 *.import
 export_presets.cfg
+
+# Fichiers sensibles / keystore (ne jamais committer)
+monjeu.keystore
+keystore_base64.txt
+*.keystore

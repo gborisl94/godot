@@ -1,0 +1,54 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://ennemi_ia.gd" id="1_script"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_body"]
+size = Vector3(1.2, 1.5, 1.2)
+
+[sub_resource type="StandardMaterial3D" id="Mat_red"]
+albedo_color = Color(1, 0, 0, 1)
+
+[sub_resource type="BoxShape3D" id="BoxShape_body"]
+size = Vector3(1.2, 1.5, 1.2)
+
+[sub_resource type="BoxShape3D" id="BoxShape_head"]
+size = Vector3(0.8, 0.5, 0.8)
+
+[sub_resource type="SphereShape3D" id="SphereShape_detect"]
+radius = 10.0
+
+[node name="Ennemi" type="CharacterBody3D" groups=["cibles", "ennemis"]]
+script = ExtResource("1_script")
+
+[node name="Mesh" type="MeshInstance3D" parent="."]
+mesh = SubResource("BoxMesh_body")
+surface_material_override/0 = SubResource("Mat_red")
+
+[node name="CollisionCorps" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape_body")
+
+[node name="Tete" type="Area3D" parent="." groups=["tete_ennemi"]]
+position = Vector3(0, 0.95, 0)
+
+[node name="CollisionTete" type="CollisionShape3D" parent="Tete"]
+shape = SubResource("BoxShape_head")
+
+[node name="ZoneDetection" type="Area3D" parent="."]
+
+[node name="CollisionZone" type="CollisionShape3D" parent="ZoneDetection"]
+shape = SubResource("SphereShape_detect")
+
+[node name="LigneDeVue" type="RayCast3D" parent="."]
+position = Vector3(0, 0.5, 0)
+enabled = true
+target_position = Vector3(0, 0, -10)
+collision_mask = 1
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.5
+target_desired_distance = 0.5
+
+[node name="TimerTir" type="Timer" parent="."]
+wait_time = 1.5
+one_shot = false
+autostart = true

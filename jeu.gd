@@ -19,6 +19,13 @@ var max_munitions = 30
 var label_munitions: Label
 var en_rechargement = false
 
+# Joueur - vie
+var vie_joueur: int = 100
+var vie_max_joueur: int = 100
+var label_vie: Label
+var barre_vie: ProgressBar
+var ecran_degats: ColorRect
+
 # Joystick virtuel
 var joystick_base: TextureRect
 var joystick_knob: TextureRect
@@ -26,6 +33,8 @@ var joystick_center: Vector2 = Vector2(200, 500)
 var joystick_radius: float = 90.0
 var joystick_touch_index: int = -1
 var joystick_vector: Vector2 = Vector2.ZERO
+
+const EnnemiIA = preload("res://ennemi_ia.gd")
 
 func _ready():
 	# Ciel bleu
@@ -45,8 +54,9 @@ func _ready():
 	env_node.environment = env
 	add_child(env_node)
 
-	# Création du sol (damier gris foncé)
+	# Sol
 	var sol = StaticBody3D.new()
+	sol.name = "Sol"
 	var mesh_sol = MeshInstance3D.new()
 	mesh_sol.mesh = BoxMesh.new()
 	mesh_sol.mesh.size = Vector3(20, 1, 20)
@@ -69,12 +79,17 @@ func _ready():
 	sol.add_child(col_sol)
 	add_child(sol)
 
-	# Caisses de protection (grands cubes marrons)
+	# Caisses de protection
 	_creer_caisses()
 
-	# Création du joueur
+	# NavigationRegion3D + NavMesh (simple, plane sur le sol)
+	_creer_navigation()
+
+	# Joueur
 	joueur = CharacterBody3D.new()
+	joueur.name = "Joueur"
 	joueur.position = Vector3(0, 2, 0)
+	joueur.add_to_group("Joueur")
 	var mesh_joueur = MeshInstance3D.new()
 	mesh_joueur.mesh = BoxMesh.new()
 	mesh_joueur.mesh.size = Vector3(1, 1, 1)
@@ -86,13 +101,13 @@ func _ready():
 	joueur.add_child(col_joueur)
 	add_child(joueur)
 
-	# Création de la caméra (FPS : à l'intérieur du joueur)
+	# Caméra FPS
 	camera = Camera3D.new()
 	camera.position = Vector3(0, 0.5, 0)
 	camera.current = true
 	joueur.add_child(camera)
 
-	# Arme visible (FPS), attachée à la caméra pour suivre le regard
+	# Arme
 	arme = Node3D.new()
 	arme.name = "Arme"
 	arme.position = position_initiale_arme
@@ -103,16 +118,13 @@ func _ready():
 	mat_arme.roughness = 0.6
 	mat_arme.metallic = 0.3
 
-	# Corps principal (canon / dessus)
 	var corps = MeshInstance3D.new()
 	var box_corps = BoxMesh.new()
 	box_corps.size = Vector3(0.08, 0.1, 0.38)
 	corps.mesh = box_corps
 	corps.material_override = mat_arme
-	corps.position = Vector3(0.0, 0.0, 0.0)
 	arme.add_child(corps)
 
-	# Poignée
 	var poignee = MeshInstance3D.new()
 	var box_poignee = BoxMesh.new()
 	box_poignee.size = Vector3(0.07, 0.16, 0.1)
@@ -121,7 +133,6 @@ func _ready():
 	poignee.position = Vector3(0.0, -0.12, 0.08)
 	arme.add_child(poignee)
 
-	# Chargeur / détail sous le corps
 	var chargeur = MeshInstance3D.new()
 	var box_chargeur = BoxMesh.new()
 	box_chargeur.size = Vector3(0.06, 0.12, 0.08)
@@ -130,7 +141,6 @@ func _ready():
 	chargeur.position = Vector3(0.0, -0.1, -0.05)
 	arme.add_child(chargeur)
 
-	# Flash de tir (muzzle flash) au bout de l'arme
 	muzzle_flash = MeshInstance3D.new()
 	var flash_mesh = BoxMesh.new()
 	flash_mesh.size = Vector3(0.06, 0.06, 0.12)
@@ -146,64 +156,36 @@ func _ready():
 	muzzle_flash.visible = false
 	arme.add_child(muzzle_flash)
 
-	# Création de la lumière
+	# Lumière
 	var lumiere = DirectionalLight3D.new()
 	lumiere.rotation_degrees = Vector3(-45, -30, 0)
 	lumiere.light_energy = 1.2
 	lumiere.shadow_enabled = true
 	add_child(lumiere)
 
-	# Création des boutons tactiles / UI
+	# UI
 	var canvas = CanvasLayer.new()
+	canvas.name = "UI"
 	add_child(canvas)
 
 	var tex = load("res://icon.svg")
 
-	# Ancien D-pad (masqué, conservé pour comparaison)
-	var btn_gauche = TouchScreenButton.new()
-	btn_gauche.position = Vector2(100, 400)
-	btn_gauche.shape = RectangleShape2D.new()
-	btn_gauche.shape.size = Vector2(100, 100)
-	if tex: btn_gauche.texture_normal = tex
-	btn_gauche.pressed.connect(func(): bouton_gauche = true)
-	btn_gauche.released.connect(func(): bouton_gauche = false)
-	btn_gauche.visible = false
-	canvas.add_child(btn_gauche)
+	# Ancien D-pad (masqué)
+	for cfg in [[Vector2(100,400),"gauche"], [Vector2(300,400),"droite"], [Vector2(200,300),"haut"], [Vector2(200,500),"bas"]]:
+		var b = TouchScreenButton.new()
+		b.position = cfg[0]
+		b.shape = RectangleShape2D.new()
+		b.shape.size = Vector2(100, 100)
+		if tex: b.texture_normal = tex
+		var nom = cfg[1]
+		b.pressed.connect(func(): _set_dir(nom, true))
+		b.released.connect(func(): _set_dir(nom, false))
+		b.visible = false
+		canvas.add_child(b)
 
-	var btn_droite = TouchScreenButton.new()
-	btn_droite.position = Vector2(300, 400)
-	btn_droite.shape = RectangleShape2D.new()
-	btn_droite.shape.size = Vector2(100, 100)
-	if tex: btn_droite.texture_normal = tex
-	btn_droite.pressed.connect(func(): bouton_droite = true)
-	btn_droite.released.connect(func(): bouton_droite = false)
-	btn_droite.visible = false
-	canvas.add_child(btn_droite)
-
-	var btn_haut = TouchScreenButton.new()
-	btn_haut.position = Vector2(200, 300)
-	btn_haut.shape = RectangleShape2D.new()
-	btn_haut.shape.size = Vector2(100, 100)
-	if tex: btn_haut.texture_normal = tex
-	btn_haut.pressed.connect(func(): bouton_haut = true)
-	btn_haut.released.connect(func(): bouton_haut = false)
-	btn_haut.visible = false
-	canvas.add_child(btn_haut)
-
-	var btn_bas = TouchScreenButton.new()
-	btn_bas.position = Vector2(200, 500)
-	btn_bas.shape = RectangleShape2D.new()
-	btn_bas.shape.size = Vector2(100, 100)
-	if tex: btn_bas.texture_normal = tex
-	btn_bas.pressed.connect(func(): bouton_bas = true)
-	btn_bas.released.connect(func(): bouton_bas = false)
-	btn_bas.visible = false
-	canvas.add_child(btn_bas)
-
-	# Joystick virtuel (bas gauche)
 	_creer_joystick(canvas)
 
-	# Bouton Sauter (bas droite, au-dessus de Tirer)
+	# Bouton Sauter
 	var btn_sauter = TouchScreenButton.new()
 	btn_sauter.name = "Sauter"
 	btn_sauter.position = Vector2(1000, 300)
@@ -214,7 +196,7 @@ func _ready():
 	btn_sauter.released.connect(func(): bouton_sauter = false)
 	canvas.add_child(btn_sauter)
 
-	# Bouton Tirer (bas droite)
+	# Bouton Tirer
 	var btn_tirer = TouchScreenButton.new()
 	btn_tirer.name = "Tirer"
 	btn_tirer.position = Vector2(1000, 420)
@@ -233,7 +215,7 @@ func _ready():
 	btn_recharger.pressed.connect(_on_recharger_pressed)
 	canvas.add_child(btn_recharger)
 
-	# Score (haut gauche)
+	# Score
 	label_score = Label.new()
 	label_score.position = Vector2(20, 20)
 	label_score.text = "Score : 0"
@@ -241,7 +223,24 @@ func _ready():
 	label_score.add_theme_color_override("font_color", Color(1, 1, 1))
 	canvas.add_child(label_score)
 
-	# Munitions (bas droite)
+	# Vie (HUD)
+	label_vie = Label.new()
+	label_vie.position = Vector2(20, 60)
+	label_vie.text = "Vie : 100"
+	label_vie.add_theme_font_size_override("font_size", 28)
+	label_vie.add_theme_color_override("font_color", Color(0.4, 1.0, 0.4))
+	canvas.add_child(label_vie)
+
+	barre_vie = ProgressBar.new()
+	barre_vie.position = Vector2(20, 95)
+	barre_vie.size = Vector2(260, 22)
+	barre_vie.min_value = 0
+	barre_vie.max_value = vie_max_joueur
+	barre_vie.value = vie_joueur
+	barre_vie.show_percentage = false
+	canvas.add_child(barre_vie)
+
+	# Munitions
 	label_munitions = Label.new()
 	label_munitions.text = str(munitions) + " / " + str(max_munitions)
 	label_munitions.anchor_left = 1.0
@@ -257,12 +256,25 @@ func _ready():
 	label_munitions.add_theme_color_override("font_color", Color(1, 1, 1))
 	canvas.add_child(label_munitions)
 
-	# (Message de victoire supprimé : respawn infini des cibles)
+	# Overlay dégâts (flash rouge)
+	ecran_degats = ColorRect.new()
+	ecran_degats.color = Color(1, 0, 0, 0)
+	ecran_degats.anchor_left = 0.0
+	ecran_degats.anchor_top = 0.0
+	ecran_degats.anchor_right = 1.0
+	ecran_degats.anchor_bottom = 1.0
+	ecran_degats.offset_left = 0
+	ecran_degats.offset_top = 0
+	ecran_degats.offset_right = 0
+	ecran_degats.offset_bottom = 0
+	ecran_degats.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas.add_child(ecran_degats)
+
 	label_win = Label.new()
 	label_win.visible = false
 	canvas.add_child(label_win)
 
-	# Viseur (crosshair) au centre de l'écran
+	# Viseur
 	var crosshair = ColorRect.new()
 	crosshair.color = Color(1, 0, 0, 0.9)
 	crosshair.size = Vector2(10, 10)
@@ -277,7 +289,7 @@ func _ready():
 	crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(crosshair)
 
-	# Cibles rouges à détruire
+	# Ennemis
 	_creer_cibles()
 
 	# Respawn automatique toutes les 10 secondes
@@ -288,8 +300,37 @@ func _ready():
 	timer_respawn.timeout.connect(_respawn_cibles)
 	add_child(timer_respawn)
 
+func _set_dir(nom: String, val: bool) -> void:
+	match nom:
+		"gauche": bouton_gauche = val
+		"droite": bouton_droite = val
+		"haut": bouton_haut = val
+		"bas": bouton_bas = val
+
+func _creer_navigation():
+	# NavigationRegion3D avec un NavMesh simple couvrant le sol.
+	# IMPORTANT : pour une navigation qui contourne vraiment les caisses,
+	# il faut "Bake NavMesh" dans l'éditeur Godot (voir instructions étape 5).
+	var nav_region = NavigationRegion3D.new()
+	nav_region.name = "NavigationRegion3D"
+	var nav_mesh = NavigationMesh.new()
+	# Géométrie simple : un plan sur la zone de jeu
+	var vertices = PackedVector3Array([
+		Vector3(-9.5, 0.1, -9.5),
+		Vector3(9.5, 0.1, -9.5),
+		Vector3(9.5, 0.1, 9.5),
+		Vector3(-9.5, 0.1, 9.5),
+	])
+	var polygons = []
+	polygons.append(PackedInt32Array([0, 1, 2]))
+	polygons.append(PackedInt32Array([0, 2, 3]))
+	nav_mesh.vertices = vertices
+	nav_mesh.add_polygon(polygons[0])
+	nav_mesh.add_polygon(polygons[1])
+	nav_region.navigation_mesh = nav_mesh
+	add_child(nav_region)
+
 func _creer_joystick(canvas: CanvasLayer):
-	# Base du joystick (cercle extérieur)
 	joystick_base = TextureRect.new()
 	joystick_base.name = "JoystickBase"
 	joystick_base.size = Vector2(joystick_radius * 2.0, joystick_radius * 2.0)
@@ -298,7 +339,6 @@ func _creer_joystick(canvas: CanvasLayer):
 	joystick_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(joystick_base)
 
-	# Petit repère central
 	var center_dot = TextureRect.new()
 	center_dot.size = Vector2(16, 16)
 	center_dot.position = joystick_center - center_dot.size / 2.0
@@ -306,7 +346,6 @@ func _creer_joystick(canvas: CanvasLayer):
 	center_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(center_dot)
 
-	# Bouton/pouce du joystick
 	joystick_knob = TextureRect.new()
 	joystick_knob.name = "JoystickKnob"
 	joystick_knob.size = Vector2(90, 90)
@@ -315,7 +354,6 @@ func _creer_joystick(canvas: CanvasLayer):
 	joystick_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(joystick_knob)
 
-	# Label indicatif (optionnel, discret)
 	var lbl = Label.new()
 	lbl.text = "MOVE"
 	lbl.position = joystick_center + Vector2(-28, joystick_radius + 8)
@@ -350,7 +388,6 @@ func _update_joystick_from_pos(pos: Vector2):
 	if dist > joystick_radius:
 		delta_vec = delta_vec.normalized() * joystick_radius
 	joystick_knob.position = joystick_center + delta_vec - joystick_knob.size / 2.0
-	# Normalisé (-1..1), Y inversé pour l'écran (haut = négatif en pixels)
 	joystick_vector = delta_vec / joystick_radius
 
 func _is_in_joystick_area(pos: Vector2) -> bool:
@@ -367,6 +404,7 @@ func _creer_caisses():
 	for c in caisses:
 		var caisse = StaticBody3D.new()
 		caisse.position = c["pos"]
+		caisse.add_to_group("decors")
 		var mesh = MeshInstance3D.new()
 		var box = BoxMesh.new()
 		box.size = c["size"]
@@ -397,40 +435,97 @@ func _creer_cibles():
 
 func _spawn_une_cible(p: Vector3, decalage: float):
 	var cible = CharacterBody3D.new()
-	cible.add_to_group("cibles")
+	cible.name = "Ennemi"
+	# Script IA
+	cible.set_script(EnnemiIA)
 	cible.position = p
-	cible.set_meta("base_x", p.x)
-	cible.set_meta("base_y", p.y)
-	cible.set_meta("base_z", p.z)
-	cible.set_meta("decalage", decalage)
+	add_child(cible)
+
+	# Mesh corps
 	var mesh = MeshInstance3D.new()
+	mesh.name = "Mesh"
 	var box = BoxMesh.new()
-	box.size = Vector3(1.5, 1.5, 1.5)
+	box.size = Vector3(1.2, 1.5, 1.2)
 	mesh.mesh = box
 	var mat = StandardMaterial3D.new()
 	mat.albedo_color = Color(1, 0, 0)
 	mesh.material_override = mat
-	var col = CollisionShape3D.new()
-	var shape = BoxShape3D.new()
-	shape.size = Vector3(1.5, 1.5, 1.5)
-	col.shape = shape
 	cible.add_child(mesh)
+
+	# Collision corps
+	var col = CollisionShape3D.new()
+	col.name = "CollisionCorps"
+	var shape = BoxShape3D.new()
+	shape.size = Vector3(1.2, 1.5, 1.2)
+	col.shape = shape
 	cible.add_child(col)
-	add_child(cible)
+
+	# Zone tête (headshot) - Area3D au-dessus
+	var tete = Area3D.new()
+	tete.name = "Tete"
+	tete.position = Vector3(0, 0.95, 0)
+	tete.add_to_group("tete_ennemi")
+	var col_tete = CollisionShape3D.new()
+	col_tete.name = "CollisionTete"
+	var shape_tete = BoxShape3D.new()
+	shape_tete.size = Vector3(0.8, 0.5, 0.8)
+	col_tete.shape = shape_tete
+	tete.add_child(col_tete)
+	cible.add_child(tete)
+
+	# Zone de détection du joueur
+	var zone = Area3D.new()
+	zone.name = "ZoneDetection"
+	var col_zone = CollisionShape3D.new()
+	var shape_zone = SphereShape3D.new()
+	shape_zone.radius = 10.0
+	col_zone.shape = shape_zone
+	zone.add_child(col_zone)
+	cible.add_child(zone)
+
+	# Ligne de vue (RayCast3D)
+	var ray = RayCast3D.new()
+	ray.name = "LigneDeVue"
+	ray.enabled = true
+	ray.target_position = Vector3(0, 0, -10)
+	ray.position = Vector3(0, 0.5, 0)
+	ray.collision_mask = 1
+	cible.add_child(ray)
+
+	# NavigationAgent3D
+	var nav = NavigationAgent3D.new()
+	nav.name = "NavigationAgent3D"
+	nav.path_desired_distance = 0.5
+	nav.target_desired_distance = 0.5
+	cible.add_child(nav)
+
+	# Timer de tir
+	var timer_tir = Timer.new()
+	timer_tir.name = "TimerTir"
+	timer_tir.wait_time = 1.5
+	timer_tir.one_shot = false
+	timer_tir.autostart = true
+	cible.add_child(timer_tir)
+
+	# Init patrouille (après add_child pour que _ready ait tourné sur les @onready)
+	cible.setup_patrouille(p.x, p.y, p.z, decalage)
+
+const MAX_ENNEMIS := 5
 
 func _respawn_cibles():
-	# Supprime les cibles restantes (si respawn par timer) pour éviter l'accumulation
-	for cible in get_tree().get_nodes_in_group("cibles"):
+	for cible in get_tree().get_nodes_in_group("ennemis"):
 		if is_instance_valid(cible):
 			cible.queue_free()
+	# Aussi nettoyer les éventuelles cibles orphelines du groupe "cibles"
+	for cible in get_tree().get_nodes_in_group("cibles"):
+		if is_instance_valid(cible) and not cible.is_in_group("ennemis"):
+			cible.queue_free()
 
-	# Crée 5 nouvelles cibles à des positions aléatoires
-	for i in range(5):
+	for i in range(MAX_ENNEMIS):
 		var x = randf_range(-7.0, 7.0)
 		var z = randf_range(-8.0, -2.0)
 		var y = 0.75
-		var pos = Vector3(x, y, z)
-		_spawn_une_cible(pos, float(i) * 0.9)
+		_spawn_une_cible(Vector3(x, y, z), float(i) * 0.9)
 
 func _creer_explosion(pos: Vector3, grosse: bool = false):
 	var nombre = 20 if grosse else 10
@@ -455,7 +550,6 @@ func _creer_explosion(pos: Vector3, grosse: bool = false):
 		debris.add_child(col)
 		add_child(debris)
 
-		# Impulsion aléatoire
 		var dir = Vector3(
 			randf_range(-1.0, 1.0),
 			randf_range(0.2, 1.0),
@@ -465,21 +559,24 @@ func _creer_explosion(pos: Vector3, grosse: bool = false):
 		debris.linear_velocity = dir * force
 		debris.angular_velocity = Vector3(randf_range(-5, 5), randf_range(-5, 5), randf_range(-5, 5))
 
-		# Disparition automatique après 1 seconde
 		get_tree().create_timer(1.0).timeout.connect(func():
 			if is_instance_valid(debris):
 				debris.queue_free()
 		)
 
+func ennemi_tue(pos: Vector3, headshot: bool = false) -> void:
+	_creer_explosion(pos, headshot)
+	score += 3 if headshot else 1
+	label_score.text = "Score : " + str(score)
+	call_deferred("_check_win")
+
 func _on_tirer_pressed():
-	# Pas de tir si plus de munitions ou en rechargement
 	if munitions <= 0 or en_rechargement:
 		return
 
 	munitions -= 1
 	label_munitions.text = str(munitions) + " / " + str(max_munitions)
 
-	# Flash de tir
 	if muzzle_flash:
 		muzzle_flash.visible = true
 		get_tree().create_timer(0.05).timeout.connect(func():
@@ -487,7 +584,6 @@ func _on_tirer_pressed():
 				muzzle_flash.visible = false
 		)
 
-	# Recul de l'arme (kickback) : déplacement rapide vers l'arrière
 	if arme:
 		arme.position.z += 0.1
 
@@ -499,13 +595,29 @@ func _on_tirer_pressed():
 	var space_state = get_world_3d().direct_space_state
 	var query = PhysicsRayQueryParameters3D.create(origine, fin)
 	query.exclude = [joueur]
+	query.collide_with_areas = true
+	query.collide_with_bodies = true
 	var result = space_state.intersect_ray(query)
 
 	var point_impact = fin
 	if result:
 		point_impact = result.position
 		var collider = result.collider
-		if collider and collider.is_in_group("cibles"):
+		# Headshot : on a touché l'Area3D "Tete"
+		if collider is Area3D and collider.is_in_group("tete_ennemi"):
+			var ennemi = collider.get_parent()
+			if ennemi and ennemi.has_method("prendre_degats"):
+				ennemi.prendre_degats(1, true)
+			elif ennemi and ennemi.is_in_group("cibles"):
+				_creer_explosion(ennemi.global_position, true)
+				ennemi.queue_free()
+				score += 3
+				label_score.text = "Score : " + str(score)
+				call_deferred("_check_win")
+		elif collider and collider.is_in_group("ennemis") and collider.has_method("prendre_degats"):
+			collider.prendre_degats(1, false)
+		elif collider and collider.is_in_group("cibles"):
+			# Compatibilité avec anciennes cibles sans script IA
 			var headshot = result.position.y > collider.global_position.y + 0.5
 			_creer_explosion(collider.global_position, headshot)
 			collider.queue_free()
@@ -516,7 +628,6 @@ func _on_tirer_pressed():
 	_afficher_tracer(origine + direction * 0.3, point_impact)
 
 func _afficher_tracer(debut: Vector3, fin: Vector3):
-	# Traçante temporaire (ligne fine jaune)
 	var tracer = MeshInstance3D.new()
 	var mesh = ImmediateMesh.new()
 	tracer.mesh = mesh
@@ -551,21 +662,71 @@ func _on_recharger_pressed():
 			label_munitions.text = str(munitions) + " / " + str(max_munitions)
 	)
 
+func prendre_degats_joueur(montant: int) -> void:
+	vie_joueur -= montant
+	if vie_joueur < 0:
+		vie_joueur = 0
+	if label_vie:
+		label_vie.text = "Vie : " + str(vie_joueur)
+		# Couleur selon la vie
+		if vie_joueur > 60:
+			label_vie.add_theme_color_override("font_color", Color(0.4, 1.0, 0.4))
+		elif vie_joueur > 30:
+			label_vie.add_theme_color_override("font_color", Color(1.0, 0.8, 0.2))
+		else:
+			label_vie.add_theme_color_override("font_color", Color(1.0, 0.3, 0.3))
+	if barre_vie:
+		barre_vie.value = vie_joueur
+	_flash_degats()
+	if vie_joueur <= 0:
+		_game_over()
+
+func prendre_degats(montant: int) -> void:
+	# Alias au cas où un ennemi appelle directement sur la scène
+	prendre_degats_joueur(montant)
+
+func _flash_degats() -> void:
+	if not ecran_degats:
+		return
+	ecran_degats.color = Color(1, 0, 0, 0.35)
+	var t = get_tree().create_timer(0.15)
+	t.timeout.connect(func():
+		if is_instance_valid(ecran_degats):
+			ecran_degats.color = Color(1, 0, 0, 0.0)
+	)
+
+func _game_over() -> void:
+	# Réinitialise le joueur (simple respawn)
+	vie_joueur = vie_max_joueur
+	if label_vie:
+		label_vie.text = "Vie : " + str(vie_joueur)
+		label_vie.add_theme_color_override("font_color", Color(0.4, 1.0, 0.4))
+	if barre_vie:
+		barre_vie.value = vie_joueur
+	if joueur:
+		joueur.position = Vector3(0, 2, 0)
+		joueur.velocity = Vector3.ZERO
+	# Feedback visuel
+	if ecran_degats:
+		ecran_degats.color = Color(0.8, 0, 0, 0.6)
+		var t = get_tree().create_timer(0.4)
+		t.timeout.connect(func():
+			if is_instance_valid(ecran_degats):
+				ecran_degats.color = Color(1, 0, 0, 0.0)
+		)
+
 func _check_win():
-	var restantes = get_tree().get_nodes_in_group("cibles")
+	var restantes = get_tree().get_nodes_in_group("ennemis")
 	var alive = 0
 	for c in restantes:
 		if is_instance_valid(c) and not c.is_queued_for_deletion():
 			alive += 1
 	if alive == 0:
-		# Toutes les cibles sont détruites : on en fait réapparaître
 		_respawn_cibles()
 
 func _unhandled_input(event):
-	# Joystick : touch press/release
 	if event is InputEventScreenTouch:
 		if event.pressed:
-			# Active le joystick si on touche sa zone (et qu'aucun doigt ne le contrôle déjà)
 			if joystick_touch_index == -1 and _is_in_joystick_area(event.position):
 				joystick_touch_index = event.index
 				_update_joystick_from_pos(event.position)
@@ -573,32 +734,20 @@ func _unhandled_input(event):
 			if event.index == joystick_touch_index:
 				_reset_joystick()
 
-	# Joystick : drag
 	if event is InputEventScreenDrag:
 		if event.index == joystick_touch_index:
 			_update_joystick_from_pos(event.position)
 			return
-
-		# Moitié droite de l'écran : glisser pour tourner la caméra (gauche/droite)
 		var screen_size = get_viewport().get_visible_rect().size
 		if event.position.x > screen_size.x * 0.5:
 			joueur.rotation.y -= event.relative.x * look_sensitivity
 
 func _physics_process(delta):
-	# Retour progressif de l'arme à sa position initiale (effet de recul)
 	if arme:
 		arme.position = arme.position.lerp(position_initiale_arme, 10.0 * delta)
 
-	# Mouvement des cibles rouges (va-et-vient gauche/droite)
-	var t = Time.get_ticks_msec() / 1000.0
-	for cible in get_tree().get_nodes_in_group("cibles"):
-		if is_instance_valid(cible) and not cible.is_queued_for_deletion():
-			var base_x = cible.get_meta("base_x")
-			var decalage = cible.get_meta("decalage")
-			cible.position.x = base_x + sin(t * 2.0 + decalage) * 2.0
-			# On garde la position Y/Z d'origine (pas de gravité sur les cibles)
-			cible.position.y = cible.get_meta("base_y")
-			cible.position.z = cible.get_meta("base_z")
+	# (Le mouvement des ennemis est géré par leur script ennemi_ia.gd)
+	# On garde juste une sécurité : pas de logique de patrouille ici.
 
 	if not joueur:
 		return
@@ -608,8 +757,6 @@ func _physics_process(delta):
 		joueur.velocity.y = 8.0
 
 	var direction = Vector3.ZERO
-	# Déplacement relatif à l'orientation du joueur (FPS)
-	# Priorité au joystick ; fallback sur les anciens boutons (masqués) si besoin
 	var input_vec = joystick_vector
 	if input_vec == Vector2.ZERO:
 		var bx = 0.0
@@ -621,13 +768,11 @@ func _physics_process(delta):
 		input_vec = Vector2(bx, by)
 
 	if input_vec != Vector2.ZERO:
-		# input_vec.y : négatif = vers le haut de l'écran = avancer
 		direction += -joueur.global_transform.basis.z * (-input_vec.y)
 		direction += joueur.global_transform.basis.x * input_vec.x
 
 	direction.y = 0
 	if direction != Vector3.ZERO:
-		# On conserve l'intensité analogique (petit mouvement = marche lente)
 		var intensity = clamp(input_vec.length(), 0.0, 1.0)
 		direction = direction.normalized() * intensity
 
