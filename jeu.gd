@@ -19,6 +19,11 @@ var max_munitions = 30
 var label_munitions: Label
 var en_rechargement = false
 
+# Déplacement
+var vitesse_normale = 5.0
+var vitesse_sprint = 12.0
+var en_sprint = false
+
 # Joueur - vie
 var vie_joueur: int = 100
 var vie_max_joueur: int = 100
@@ -58,13 +63,14 @@ func _ready():
 	var sol: StaticBody3D = get_node_or_null("NavigationRegion3D/Sol")
 	if sol == null:
 		sol = StaticBody3D.new()
+		sol.name = "Sol"
 		var mesh_sol = MeshInstance3D.new()
 		mesh_sol.mesh = BoxMesh.new()
-		mesh_sol.mesh.size = Vector3(20, 1, 20)
+		mesh_sol.mesh.size = Vector3(500, 1, 500)
 		mesh_sol.position.y = -0.5
 		var col_sol = CollisionShape3D.new()
 		col_sol.shape = BoxShape3D.new()
-		col_sol.shape.size = Vector3(20, 1, 20)
+		col_sol.shape.size = Vector3(500, 1, 500)
 		sol.add_child(mesh_sol)
 		sol.add_child(col_sol)
 		add_child(sol)
@@ -85,7 +91,7 @@ func _ready():
 		img.set_pixel(0, 1, Color(0.35, 0.35, 0.35))
 		var tex_sol = ImageTexture.create_from_image(img)
 		mat_sol.albedo_texture = tex_sol
-		mat_sol.uv1_scale = Vector3(10, 5, 10)
+		mat_sol.uv1_scale = Vector3(250, 125, 250)
 		mat_sol.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 		mesh_sol_node.material_override = mat_sol
 
@@ -196,6 +202,24 @@ func _ready():
 
 	_creer_joystick(canvas)
 
+	# Bouton Sprint
+	var btn_sprint = TouchScreenButton.new()
+	btn_sprint.name = "Sprint"
+	btn_sprint.position = Vector2(880, 300)
+	btn_sprint.shape = RectangleShape2D.new()
+	btn_sprint.shape.size = Vector2(100, 100)
+	if tex: btn_sprint.texture_normal = tex
+	btn_sprint.pressed.connect(func(): en_sprint = true)
+	btn_sprint.released.connect(func(): en_sprint = false)
+	canvas.add_child(btn_sprint)
+
+	var label_sprint = Label.new()
+	label_sprint.text = "SPRINT"
+	label_sprint.position = Vector2(885, 275)
+	label_sprint.add_theme_font_size_override("font_size", 22)
+	label_sprint.add_theme_color_override("font_color", Color(1, 1, 0.4))
+	canvas.add_child(label_sprint)
+
 	# Bouton Sauter
 	var btn_sauter = TouchScreenButton.new()
 	btn_sauter.name = "Sauter"
@@ -251,17 +275,17 @@ func _ready():
 	barre_vie.show_percentage = false
 	canvas.add_child(barre_vie)
 
-	# Munitions
+	# Munitions (en haut à droite)
 	label_munitions = Label.new()
 	label_munitions.text = str(munitions) + " / " + str(max_munitions)
 	label_munitions.anchor_left = 1.0
-	label_munitions.anchor_top = 1.0
+	label_munitions.anchor_top = 0.0
 	label_munitions.anchor_right = 1.0
-	label_munitions.anchor_bottom = 1.0
+	label_munitions.anchor_bottom = 0.0
 	label_munitions.offset_left = -220
-	label_munitions.offset_top = -80
+	label_munitions.offset_top = 20
 	label_munitions.offset_right = -20
-	label_munitions.offset_bottom = -20
+	label_munitions.offset_bottom = 70
 	label_munitions.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	label_munitions.add_theme_font_size_override("font_size", 36)
 	label_munitions.add_theme_color_override("font_color", Color(1, 1, 1))
@@ -337,10 +361,10 @@ func _creer_navigation():
 	var nav_mesh = NavigationMesh.new()
 	# Géométrie simple : un plan sur la zone de jeu (fallback)
 	var vertices = PackedVector3Array([
-		Vector3(-9.5, 0.1, -9.5),
-		Vector3(9.5, 0.1, -9.5),
-		Vector3(9.5, 0.1, 9.5),
-		Vector3(-9.5, 0.1, 9.5),
+		Vector3(-249.5, 0.1, -249.5),
+		Vector3(249.5, 0.1, -249.5),
+		Vector3(249.5, 0.1, 249.5),
+		Vector3(-249.5, 0.1, 249.5),
 	])
 	var polygons = []
 	polygons.append(PackedInt32Array([0, 1, 2]))
@@ -460,7 +484,6 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	# Script IA
 	cible.set_script(EnnemiIA)
 	cible.position = p
-	add_child(cible)
 
 	# Mesh corps
 	var mesh = MeshInstance3D.new()
@@ -528,7 +551,11 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	timer_tir.autostart = true
 	cible.add_child(timer_tir)
 
-	# Init patrouille (après add_child pour que _ready ait tourné sur les @onready)
+	# IMPORTANT : ajouter à la scène APRÈS avoir créé les enfants,
+	# sinon les @onready de ennemi_ia.gd échouent et _ready() ne s'exécute
+	# pas complètement (groupes "cibles"/"ennemis" jamais ajoutés => pas de dégâts).
+	add_child(cible)
+	# Init patrouille (après add_child pour que global_position soit valide)
 	cible.setup_patrouille(p.x, p.y, p.z, decalage)
 
 const MAX_ENNEMIS := 5
@@ -608,17 +635,35 @@ func _on_tirer_pressed():
 	if arme:
 		arme.position.z += 0.1
 
-	# Tir hitscan (raycast) depuis le centre de la caméra
-	var origine = camera.global_position
-	var direction = -camera.global_transform.basis.z
-	var fin = origine + direction * 100.0
+	# Tir hitscan (raycast) depuis le centre de la caméra.
+	# On part légèrement devant la caméra pour éviter de démarrer dans la
+	# collision du joueur. Direction : -Z local caméra = vers l'avant (Godot 4).
+	var direction = -camera.global_transform.basis.z.normalized()
+	var origine = camera.global_position + direction * 0.5
+	var fin = origine + direction * 500.0
 
 	var space_state = get_world_3d().direct_space_state
-	var query = PhysicsRayQueryParameters3D.create(origine, fin)
-	query.exclude = [joueur]
-	query.collide_with_areas = true
-	query.collide_with_bodies = true
-	var result = space_state.intersect_ray(query)
+	var exclude_list: Array = [joueur]
+	var result = null
+	# Boucle pour ignorer les Area3D non pertinentes (ex: ZoneDetection des ennemis)
+	# qui bloquaient le tir sans compter comme un hit.
+	for _i in range(16):
+		var query = PhysicsRayQueryParameters3D.create(origine, fin)
+		query.exclude = exclude_list
+		query.collide_with_areas = true
+		query.collide_with_bodies = true
+		# Masque de collision : tous les calques (les ennemis/corps/têtes sont sur la couche 1 par défaut)
+		query.collision_mask = 0xFFFFFFFF
+		result = space_state.intersect_ray(query)
+		if not result:
+			break
+		var hit_collider = result.collider
+		# Ignorer les zones de détection / autres Area3D qui ne sont pas une tête
+		if hit_collider is Area3D and not hit_collider.is_in_group("tete_ennemi"):
+			exclude_list.append(hit_collider)
+			result = null
+			continue
+		break
 
 	var point_impact = fin
 	if result:
@@ -745,7 +790,7 @@ func _check_win():
 	if alive == 0:
 		_respawn_cibles()
 
-func _unhandled_input(event):
+func _input(event):
 	if event is InputEventScreenTouch:
 		if event.pressed:
 			if joystick_touch_index == -1 and _is_in_joystick_area(event.position):
@@ -799,6 +844,7 @@ func _physics_process(delta):
 		var intensity = clamp(input_vec.length(), 0.0, 1.0)
 		direction = direction.normalized() * intensity
 
-	joueur.velocity.x = direction.x * 5.0
-	joueur.velocity.z = direction.z * 5.0
+	var vitesse_actuelle = vitesse_sprint if en_sprint else vitesse_normale
+	joueur.velocity.x = direction.x * vitesse_actuelle
+	joueur.velocity.z = direction.z * vitesse_actuelle
 	joueur.move_and_slide()
