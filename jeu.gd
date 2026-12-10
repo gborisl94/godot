@@ -54,33 +54,44 @@ func _ready():
 	env_node.environment = env
 	add_child(env_node)
 
-	# Sol
-	var sol = StaticBody3D.new()
-	sol.name = "Sol"
-	var mesh_sol = MeshInstance3D.new()
-	mesh_sol.mesh = BoxMesh.new()
-	mesh_sol.mesh.size = Vector3(20, 1, 20)
-	mesh_sol.position.y = -0.5
-	var mat_sol = StandardMaterial3D.new()
-	var img = Image.create(2, 2, false, Image.FORMAT_RGB8)
-	img.set_pixel(0, 0, Color(0.18, 0.18, 0.18))
-	img.set_pixel(1, 1, Color(0.18, 0.18, 0.18))
-	img.set_pixel(1, 0, Color(0.35, 0.35, 0.35))
-	img.set_pixel(0, 1, Color(0.35, 0.35, 0.35))
-	var tex_sol = ImageTexture.create_from_image(img)
-	mat_sol.albedo_texture = tex_sol
-	mat_sol.uv1_scale = Vector3(10, 5, 10)
-	mat_sol.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-	mesh_sol.material_override = mat_sol
-	var col_sol = CollisionShape3D.new()
-	col_sol.shape = BoxShape3D.new()
-	col_sol.shape.size = Vector3(20, 1, 20)
-	sol.add_child(mesh_sol)
-	sol.add_child(col_sol)
-	add_child(sol)
+	# Sol : utiliser le nœud de scène s'il existe (pour le bake NavMesh), sinon le créer en code
+	var sol: StaticBody3D = get_node_or_null("NavigationRegion3D/Sol")
+	if sol == null:
+		sol = StaticBody3D.new()
+		var mesh_sol = MeshInstance3D.new()
+		mesh_sol.mesh = BoxMesh.new()
+		mesh_sol.mesh.size = Vector3(20, 1, 20)
+		mesh_sol.position.y = -0.5
+		var col_sol = CollisionShape3D.new()
+		col_sol.shape = BoxShape3D.new()
+		col_sol.shape.size = Vector3(20, 1, 20)
+		sol.add_child(mesh_sol)
+		sol.add_child(col_sol)
+		add_child(sol)
+	# Appliquer le matériau damier au sol (scène ou code)
+	var mesh_sol_node: MeshInstance3D = sol.get_node_or_null("MeshSol")
+	if mesh_sol_node == null:
+		# sol créé en code : premier MeshInstance3D
+		for child in sol.get_children():
+			if child is MeshInstance3D:
+				mesh_sol_node = child
+				break
+	if mesh_sol_node:
+		var mat_sol = StandardMaterial3D.new()
+		var img = Image.create(2, 2, false, Image.FORMAT_RGB8)
+		img.set_pixel(0, 0, Color(0.18, 0.18, 0.18))
+		img.set_pixel(1, 1, Color(0.18, 0.18, 0.18))
+		img.set_pixel(1, 0, Color(0.35, 0.35, 0.35))
+		img.set_pixel(0, 1, Color(0.35, 0.35, 0.35))
+		var tex_sol = ImageTexture.create_from_image(img)
+		mat_sol.albedo_texture = tex_sol
+		mat_sol.uv1_scale = Vector3(10, 5, 10)
+		mat_sol.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		mesh_sol_node.material_override = mat_sol
 
-	# Caisses de protection
-	_creer_caisses()
+	# Caisses de protection : utiliser les nœuds de scène s'ils existent (pour le bake NavMesh), sinon les créer
+	if get_node_or_null("NavigationRegion3D/Caisse1") == null:
+		_creer_caisses()
 
 	# NavigationRegion3D + NavMesh (simple, plane sur le sol)
 	_creer_navigation()
@@ -308,13 +319,23 @@ func _set_dir(nom: String, val: bool) -> void:
 		"bas": bouton_bas = val
 
 func _creer_navigation():
-	# NavigationRegion3D avec un NavMesh simple couvrant le sol.
-	# IMPORTANT : pour une navigation qui contourne vraiment les caisses,
-	# il faut "Bake NavMesh" dans l'éditeur Godot (voir instructions étape 5).
+	# Utilise la NavigationRegion3D de la scène si elle existe déjà (NavMesh baké dans l'éditeur/scene).
+	# Sinon, crée un NavMesh simple de secours (sans contournement des caisses).
+	var existing := get_node_or_null("NavigationRegion3D")
+	if existing is NavigationRegion3D:
+		var nav_region_existing := existing as NavigationRegion3D
+		if nav_region_existing.navigation_mesh != null and nav_region_existing.navigation_mesh.get_polygon_count() > 0:
+			print("NavigationRegion3D existante détectée (NavMesh baké, polygones=", nav_region_existing.navigation_mesh.get_polygon_count(), ")")
+			return
+		# Présente mais sans mesh : on bake à partir de la géométrie de scène
+		print("NavigationRegion3D existante sans NavMesh valide, bake en cours...")
+		nav_region_existing.bake_navigation_mesh()
+		return
+
 	var nav_region = NavigationRegion3D.new()
 	nav_region.name = "NavigationRegion3D"
 	var nav_mesh = NavigationMesh.new()
-	# Géométrie simple : un plan sur la zone de jeu
+	# Géométrie simple : un plan sur la zone de jeu (fallback)
 	var vertices = PackedVector3Array([
 		Vector3(-9.5, 0.1, -9.5),
 		Vector3(9.5, 0.1, -9.5),
