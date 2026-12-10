@@ -762,6 +762,8 @@ func _unhandled_input(event):
 		var screen_size = get_viewport().get_visible_rect().size
 		if event.position.x > screen_size.x * 0.5:
 			joueur.rotation.y -= event.relative.x * look_sensitivity
+			camera.rotation.x -= event.relative.y * look_sensitivity
+			camera.rotation.x = clamp(camera.rotation.x, deg_to_rad(-80), deg_to_rad(80))
 
 func _physics_process(delta):
 	if arme:
