@@ -19,6 +19,13 @@ var max_munitions = 30
 var label_munitions: Label
 var en_rechargement = false
 
+# Arme GLB / animations
+var arme_anim_player: AnimationPlayer = null
+var arme_anim_shoot: String = ""
+var arme_anim_reload: String = ""
+var arme_anim_idle: String = ""
+var arme_sway_time: float = 0.0
+
 # Déplacement
 var vitesse_normale = 5.0
 var vitesse_sprint = 12.0
@@ -143,43 +150,61 @@ func _ready():
 	camera.current = true
 	joueur.add_child(camera)
 
-	# Arme procédurale (formes simples, fiable sans import)
+	# Arme FPS (modèle GLB) - enfant de la caméra
 	arme = Node3D.new()
 	arme.name = "Arme"
-	arme.position = position_initiale_arme  # Vector3(0.3, -0.3, -0.5) en bas à droite de la caméra
+	arme.position = position_initiale_arme  # bas à droite
 	camera.add_child(arme)
 
-	var mat_arme = StandardMaterial3D.new()
-	mat_arme.albedo_color = Color(0.12, 0.12, 0.12)
-	mat_arme.roughness = 0.6
-	mat_arme.metallic = 0.4
+	var arme_scene_path = "res://assets/weapons/fps_pistol_animated.glb"
+	var arme_packed = load(arme_scene_path) if ResourceLoader.exists(arme_scene_path) else null
+	var arme_model: Node3D = null
+	if arme_packed is PackedScene:
+		arme_model = arme_packed.instantiate()
+		arme_model.name = "PistolModel"
+		# Vue FPS : canon vers l'avant (-Z), en bas à droite.
+		# Le GLB (Sketchfab, échelle cm) est réduit ; rotation 180° Y pour orienter le canon vers -Z.
+		arme_model.position = Vector3(0.0, -0.05, -0.05)
+		arme_model.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+		arme_model.scale = Vector3(0.012, 0.012, 0.012)
+		arme.add_child(arme_model)
+		_configurer_arme_no_clip(arme_model)
+		arme_anim_player = _trouver_animation_player(arme_model)
+		if arme_anim_player:
+			var anims = arme_anim_player.get_animation_list()
+			print("ARME animations (%d): %s" % [anims.size(), anims])
+			for a in anims:
+				var al = String(a).to_lower()
+				if arme_anim_shoot == "" and ("shoot" in al or "fire" in al or "shot" in al or "attack" in al):
+					arme_anim_shoot = String(a)
+				if arme_anim_reload == "" and ("reload" in al or "charge" in al):
+					arme_anim_reload = String(a)
+				if arme_anim_idle == "" and ("idle" in al or "rest" in al or "still" in al):
+					arme_anim_idle = String(a)
+			# Fallback: une seule anim -> idle loop (souvent "allanims")
+			if arme_anim_idle == "" and anims.size() > 0:
+				arme_anim_idle = String(anims[0])
+			# Boucle idle
+			if arme_anim_idle != "" and arme_anim_player.has_animation(arme_anim_idle):
+				var idle_a = arme_anim_player.get_animation(arme_anim_idle)
+				if idle_a:
+					idle_a.loop_mode = Animation.LOOP_LINEAR
+				arme_anim_player.play(arme_anim_idle)
+			# Revenir à idle quand une anim non bouclée se termine
+			if not arme_anim_player.animation_finished.is_connected(_on_arme_anim_finished):
+				arme_anim_player.animation_finished.connect(_on_arme_anim_finished)
+			print("ARME mapping -> shoot=%s reload=%s idle=%s" % [arme_anim_shoot, arme_anim_reload, arme_anim_idle])
+		else:
+			print("ARME: aucun AnimationPlayer trouvé dans le GLB")
+	else:
+		push_warning("ARME: impossible de charger '%s' (exists=%s). Fallback cylindre." % [arme_scene_path, ResourceLoader.exists(arme_scene_path)])
+		_creer_arme_fallback()
 
-	# Canon (cylindre) pointant vers l'avant
-	var canon = MeshInstance3D.new()
-	canon.name = "Canon"
-	var cyl = CylinderMesh.new()
-	cyl.top_radius = 0.03
-	cyl.bottom_radius = 0.04
-	cyl.height = 0.42
-	canon.mesh = cyl
-	canon.material_override = mat_arme
-	canon.rotation_degrees = Vector3(90, 0, 0)  # oriente le cylindre vers -Z
-	canon.position = Vector3(0.0, 0.0, -0.1)
-	arme.add_child(canon)
-
-	# Poignée / chargeur (petit bloc sous le canon)
-	var poignee = MeshInstance3D.new()
-	poignee.name = "Poignee"
-	var box_poignee = BoxMesh.new()
-	box_poignee.size = Vector3(0.07, 0.16, 0.1)
-	poignee.mesh = box_poignee
-	poignee.material_override = mat_arme
-	poignee.position = Vector3(0.0, -0.12, 0.05)
-	arme.add_child(poignee)
-
+	# Flash de tir au bout du canon (child du wrapper arme, pas du modèle scalé)
 	muzzle_flash = MeshInstance3D.new()
+	muzzle_flash.name = "MuzzleFlash"
 	var flash_mesh = BoxMesh.new()
-	flash_mesh.size = Vector3(0.06, 0.06, 0.12)
+	flash_mesh.size = Vector3(0.05, 0.05, 0.08)
 	muzzle_flash.mesh = flash_mesh
 	var flash_mat = StandardMaterial3D.new()
 	flash_mat.albedo_color = Color(1.0, 0.95, 0.4)
@@ -187,8 +212,10 @@ func _ready():
 	flash_mat.emission = Color(1.0, 0.9, 0.2)
 	flash_mat.emission_energy_multiplier = 4.0
 	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flash_mat.no_depth_test = true
 	muzzle_flash.material_override = flash_mat
-	muzzle_flash.position = Vector3(0.0, 0.0, -0.35)
+	muzzle_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	muzzle_flash.position = Vector3(0.0, 0.02, -0.55)
 	muzzle_flash.visible = false
 	arme.add_child(muzzle_flash)
 
@@ -819,21 +846,37 @@ func _ajouter_balancement_procedural(node: Node3D) -> void:
 	tween.tween_property(node, "rotation_degrees:z", base_rot.z - 4.0, 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tween.tween_property(node, "rotation_degrees:z", base_rot.z, 0.2).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
+var _enemy_fallback_reported := false
+
 func _spawn_une_cible(p: Vector3, decalage: float):
 	# Préfère la nouvelle scène Kenney (scenes/enemy.tscn)
 	var scene_path = "res://scenes/enemy.tscn"
+	var raison_fallback := ""
 	if ResourceLoader.exists(scene_path):
 		var scene_enemy = load(scene_path)
 		if scene_enemy is PackedScene:
 			var cible = scene_enemy.instantiate()
-			cible.name = "Ennemi"
-			add_child(cible)
-			cible.setup_patrouille(p.x, p.y, p.z, decalage)
-			return
+			if cible == null:
+				raison_fallback = "instantiate() a retourné null pour '%s'" % scene_path
+			elif not cible.has_method("setup_patrouille"):
+				raison_fallback = "la scène '%s' n'a pas setup_patrouille() (script manquant/incompatible)" % scene_path
+				cible.free()
+			else:
+				cible.name = "Ennemi"
+				add_child(cible)
+				cible.setup_patrouille(p.x, p.y, p.z, decalage)
+				return
 		else:
-			push_warning("Enemy spawn fallback: '%s' chargé mais n'est pas une PackedScene (type=%s). Cube rouge utilisé." % [scene_path, typeof(scene_enemy)])
+			raison_fallback = "load('%s') n'est pas une PackedScene (type=%s)" % [scene_path, typeof(scene_enemy)]
 	else:
-		push_warning("Enemy spawn fallback: '%s' introuvable (ResourceLoader.exists=false). Cube rouge utilisé." % scene_path)
+		raison_fallback = "ResourceLoader.exists('%s') == false" % scene_path
+
+	# Fallback visible (pas silencieux) : raison exacte affichée à l'écran + console
+	var msg = "ENEMY FALLBACK: %s" % raison_fallback
+	push_error(msg)
+	printerr(msg)
+	print(msg)
+	_afficher_erreur_spawn(msg)
 
 	# Fallback : ancien ennemi procédural (cube rouge)
 	var cible = CharacterBody3D.new()
@@ -970,15 +1013,8 @@ func _on_tirer_pressed():
 	munitions -= 1
 	label_munitions.text = str(munitions) + " / " + str(max_munitions)
 
-	if muzzle_flash:
-		muzzle_flash.visible = true
-		get_tree().create_timer(0.05).timeout.connect(func():
-			if is_instance_valid(muzzle_flash):
-				muzzle_flash.visible = false
-		)
-
-	if arme:
-		arme.position.z += 0.1
+	_afficher_muzzle_flash()
+	_jouer_anim_arme_tir()
 
 	# Tir hitscan (raycast) depuis le centre de la caméra.
 	# On part légèrement devant la caméra pour éviter de démarrer dans la
@@ -1066,11 +1102,13 @@ func _on_recharger_pressed():
 		return
 	en_rechargement = true
 	label_munitions.text = "Rechargement..."
+	_jouer_anim_arme_rechargement()
 	get_tree().create_timer(1.5).timeout.connect(func():
 		munitions = max_munitions
 		en_rechargement = false
 		if is_instance_valid(label_munitions):
 			label_munitions.text = str(munitions) + " / " + str(max_munitions)
+		_jouer_anim_arme_idle()
 	)
 
 func prendre_degats_joueur(montant: int) -> void:
@@ -1158,6 +1196,16 @@ func _input(event):
 func _physics_process(delta):
 	if arme:
 		arme.position = arme.position.lerp(position_initiale_arme, 10.0 * delta)
+		# Balancement léger en marchant
+		var moving = (bouton_haut or bouton_bas or bouton_gauche or bouton_droite or joystick_vector.length() > 0.1) and joueur and joueur.is_on_floor()
+		if moving:
+			arme_sway_time += delta * (8.0 if en_sprint else 5.0)
+			arme.position.x = position_initiale_arme.x + sin(arme_sway_time * 1.2) * 0.008
+			arme.position.y = position_initiale_arme.y + abs(sin(arme_sway_time * 2.4)) * 0.006
+		else:
+			arme_sway_time = lerp(arme_sway_time, 0.0, 5.0 * delta)
+			arme.position.x = lerp(arme.position.x, position_initiale_arme.x, 5.0 * delta)
+			arme.position.y = lerp(arme.position.y, position_initiale_arme.y, 5.0 * delta)
 
 	# (Le mouvement des ennemis est géré par leur script ennemi_ia.gd)
 	# On garde juste une sécurité : pas de logique de patrouille ici.
@@ -1193,3 +1241,131 @@ func _physics_process(delta):
 	joueur.velocity.x = direction.x * vitesse_actuelle
 	joueur.velocity.z = direction.z * vitesse_actuelle
 	joueur.move_and_slide()
+
+
+func _configurer_arme_no_clip(node: Node) -> void:
+	# Empêche l'arme de traverser les murs : no_depth_test + render_priority, pas d'ombres
+	if node is MeshInstance3D:
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var mesh = node.mesh
+		if mesh:
+			var surface_count = mesh.get_surface_count()
+			for surf in range(surface_count):
+				var mat = node.get_active_material(surf)
+				if mat is BaseMaterial3D:
+					var m: BaseMaterial3D = mat.duplicate()
+					m.no_depth_test = true
+					m.render_priority = 1
+					node.set_surface_override_material(surf, m)
+				elif mat == null:
+					var m2 = StandardMaterial3D.new()
+					m2.no_depth_test = true
+					m2.render_priority = 1
+					node.set_surface_override_material(surf, m2)
+	for child in node.get_children():
+		_configurer_arme_no_clip(child)
+
+func _creer_arme_fallback() -> void:
+	# Fallback procédural si le GLB est absent
+	var mat_arme = StandardMaterial3D.new()
+	mat_arme.albedo_color = Color(0.12, 0.12, 0.12)
+	mat_arme.roughness = 0.6
+	mat_arme.metallic = 0.4
+	mat_arme.no_depth_test = true
+	mat_arme.render_priority = 1
+	var canon = MeshInstance3D.new()
+	canon.name = "Canon"
+	var cyl = CylinderMesh.new()
+	cyl.top_radius = 0.03
+	cyl.bottom_radius = 0.04
+	cyl.height = 0.42
+	canon.mesh = cyl
+	canon.material_override = mat_arme
+	canon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	canon.rotation_degrees = Vector3(90, 0, 0)
+	canon.position = Vector3(0.0, 0.0, -0.1)
+	arme.add_child(canon)
+	var poignee = MeshInstance3D.new()
+	poignee.name = "Poignee"
+	var box_poignee = BoxMesh.new()
+	box_poignee.size = Vector3(0.07, 0.16, 0.1)
+	poignee.mesh = box_poignee
+	poignee.material_override = mat_arme
+	poignee.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	poignee.position = Vector3(0.0, -0.12, 0.05)
+	arme.add_child(poignee)
+
+func _afficher_muzzle_flash() -> void:
+	if not muzzle_flash:
+		return
+	muzzle_flash.visible = true
+	muzzle_flash.scale = Vector3(1.3, 1.3, 1.3)
+	var t = create_tween()
+	t.tween_property(muzzle_flash, "scale", Vector3(1.0, 1.0, 1.0), 0.05)
+	get_tree().create_timer(0.06).timeout.connect(func():
+		if is_instance_valid(muzzle_flash):
+			muzzle_flash.visible = false
+	)
+
+func _jouer_anim_arme_tir() -> void:
+	if arme_anim_player and arme_anim_shoot != "" and arme_anim_player.has_animation(arme_anim_shoot):
+		arme_anim_player.stop()
+		arme_anim_player.play(arme_anim_shoot)
+		return
+	# Fallback : recul avec Tween (pas d'anim de tir dans le GLB)
+	if arme:
+		var t = create_tween()
+		var base_z = position_initiale_arme.z
+		t.tween_property(arme, "position:z", base_z + 0.08, 0.04).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		t.tween_property(arme, "position:z", base_z, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+func _jouer_anim_arme_rechargement() -> void:
+	if arme_anim_player and arme_anim_reload != "" and arme_anim_player.has_animation(arme_anim_reload):
+		arme_anim_player.play(arme_anim_reload)
+		return
+	# Fallback : inclinaison de l'arme pendant le rechargement
+	if arme:
+		var t = create_tween()
+		t.tween_property(arme, "rotation_degrees:x", -25.0, 0.2).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		t.tween_property(arme, "rotation_degrees:x", -25.0, 0.9)
+		t.tween_property(arme, "rotation_degrees:x", 0.0, 0.25).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+func _jouer_anim_arme_idle() -> void:
+	if arme_anim_player and arme_anim_idle != "" and arme_anim_player.has_animation(arme_anim_idle):
+		if arme_anim_player.current_animation != arme_anim_idle:
+			arme_anim_player.play(arme_anim_idle)
+
+func _on_arme_anim_finished(anim_name: StringName) -> void:
+	# Après tir/rechargement, revenir à idle
+	var n = String(anim_name)
+	if n == arme_anim_shoot or n == arme_anim_reload:
+		_jouer_anim_arme_idle()
+
+func _afficher_erreur_spawn(msg: String) -> void:
+	# Affiche la raison du fallback à l'écran (une seule fois) pour ne pas être silencieux.
+	if _enemy_fallback_reported:
+		return
+	_enemy_fallback_reported = true
+	var canvas = get_node_or_null("UI")
+	if canvas == null:
+		return
+	var panel = PanelContainer.new()
+	panel.name = "EnemyFallbackError"
+	panel.anchor_left = 0.0
+	panel.anchor_top = 1.0
+	panel.anchor_right = 1.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = 10
+	panel.offset_top = -110
+	panel.offset_right = -10
+	panel.offset_bottom = -10
+	var style = StyleBoxFlat.new()
+	style.bg_color = Color(0.6, 0.0, 0.0, 0.85)
+	panel.add_theme_stylebox_override("panel", style)
+	var lbl = Label.new()
+	lbl.text = msg
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.add_theme_font_size_override("font_size", 18)
+	lbl.add_theme_color_override("font_color", Color(1, 1, 0.8))
+	panel.add_child(lbl)
+	canvas.add_child(panel)
