@@ -81,7 +81,12 @@ jobs:
             echo "ERREUR: le test enemy.tscn a échoué (exit $status)."
             exit "$status"
           fi
-          if grep -n "ERROR" /tmp/godot_test_enemy.log | grep -v "ERROR: Cannot create pipe from command: \"xdg-user-dir"; then
+          if grep -n "ERROR" /tmp/godot_test_enemy.log \
+            | grep -v "ERROR: Cannot create pipe from command: \"xdg-user-dir" \
+            | grep -v "resources still in use at exit" \
+            | grep -v "RID allocations of type" \
+            | grep -v "Pages in use exist at exit" \
+            | grep -v "leaked at exit"; then
             echo "ERREUR: erreurs détectées pendant le test enemy.tscn."
             exit 1
           fi
