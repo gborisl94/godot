@@ -213,11 +213,14 @@ func _verifier_pistes_animations() -> void:
 			var node_part = path.split(":")[0] if ":" in path else path
 			if node_part == "":
 				continue
-			var target = _anim_player.get_node_or_null(NodePath(node_part))
+			var root = _anim_player.get_node_or_null(_anim_player.root_node)
+			if root == null:
+				root = _anim_player
+			var target = root.get_node_or_null(NodePath(node_part))
 			if target == null:
 				bad += 1
 				if bad <= 3:
-					push_warning("ENEMY: piste anim '%s' (%s) chemin introuvable: %s" % [anim_key, anim_name, path])
+					push_warning("ENEMY: piste anim '%s' (%s) chemin introuvable: %s (root=%s)" % [anim_key, anim_name, path, str(_anim_player.root_node)])
 		if bad > 0:
 			push_warning("ENEMY: %d piste(s) invalide(s) pour anim '%s' (%s). Skeleton=%s" % [bad, anim_key, anim_name, skel_name])
 

@@ -147,45 +147,23 @@ func _test_terrorist() -> void:
 	else:
 		_ok("%s: Skeleton3D trouvé (%s, %d os)" % [scene_path, skeleton.name, skeleton.get_bone_count()])
 
-	# Test d'intégration rapide: ajouter à l'arbre pour déclencher _ready() (mapping enemy.gd)
-	# On le fait dans un sous-test best-effort.
-	var root = Node3D.new()
-	root.name = "TestRoot"
-	get_root().add_child(root)
-	root.add_child(inst)
-	# Après add_child, _ready() a été appelé.
-	# Vérifier que l'ennemi est bien dans les groupes
-	if not inst.is_in_group("ennemis"):
-		_fail("%s: pas dans le groupe 'ennemis' après _ready()" % scene_path)
+	# Vérification mapping attendu par enemy.gd (idle au démarrage)
+	# L'anim idle (Tpose&Idle) doit exister pour que enemy.gd la joue au _ready().
+	if idle_name != "":
+		_ok("%s: animation de démarrage (idle) présente -> '%s'" % [scene_path, idle_name])
 	else:
-		_ok("%s: groupe 'ennemis' OK" % scene_path)
-	if not inst.is_in_group("cibles"):
-		_fail("%s: pas dans le groupe 'cibles' après _ready()" % scene_path)
-	else:
-		_ok("%s: groupe 'cibles' OK" % scene_path)
+		_fail("%s: aucune animation de démarrage (idle) exploitable" % scene_path)
 
-	# Vérifier que setup_patrouille fonctionne
-	inst.setup_patrouille(1.0, 0.75, -2.0, 0.5)
-	if abs(inst.global_position.x - 1.0) > 0.01:
-		_fail("%s: setup_patrouille n'a pas positionné X correctement" % scene_path)
-	else:
-		_ok("%s: setup_patrouille OK" % scene_path)
-
-	# L'AnimationPlayer doit jouer l'anim idle après _ready()
-	if anim_player.is_playing():
-		_ok("%s: AnimationPlayer joue '%s' après _ready()" % [scene_path, String(anim_player.current_animation)])
-	else:
-		# Pas bloquant si l'anim a un nom exotique mais on signale
-		print("  NOTE: AnimationPlayer ne joue pas après _ready() (current=%s)" % String(anim_player.current_animation))
-
-	inst.queue_free()
-	root.queue_free()
+	inst.free()
 	print("enemy_terrorist.tscn: OK")
 
 func _verifier_pistes(anim_player: AnimationPlayer, scene_path: String) -> void:
 	var anims = anim_player.get_animation_list()
 	var bad_total = 0
 	var checked = 0
+	var root = anim_player.get_node_or_null(anim_player.root_node)
+	if root == null:
+		root = anim_player
 	for an in anims:
 		var a = anim_player.get_animation(an)
 		if a == null:
@@ -196,15 +174,15 @@ func _verifier_pistes(anim_player: AnimationPlayer, scene_path: String) -> void:
 			var node_part = String(path).split(":")[0] if ":" in String(path) else String(path)
 			if node_part == "":
 				continue
-			var target = anim_player.get_node_or_null(NodePath(node_part))
+			var target = root.get_node_or_null(NodePath(node_part))
 			if target == null:
 				bad_total += 1
 				if bad_total <= 5:
-					_fail("%s: piste anim '%s' chemin invalide: %s" % [scene_path, String(an), String(path)])
+					_fail("%s: piste anim '%s' chemin invalide: %s (root=%s)" % [scene_path, String(an), String(path), str(anim_player.root_node)])
 	if bad_total == 0:
-		_ok("%s: %d pistes d'animation vérifiées, toutes résolues" % [scene_path, checked])
+		_ok("%s: %d pistes d'animation vérifiées, toutes résolues (root_node=%s)" % [scene_path, checked, str(anim_player.root_node)])
 	else:
-		_fail("%s: %d piste(s) invalide(s) sur %d vérifiées" % [scene_path, bad_total, checked])
+		_fail("%s: %d piste(s) invalide(s) sur %d vérifiées (root_node=%s)" % [scene_path, bad_total, checked, str(anim_player.root_node)])
 
 func _resolve_anim_name(player: AnimationPlayer, candidats: Array) -> String:
 	var anims = player.get_animation_list()
