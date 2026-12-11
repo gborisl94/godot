@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "test-ennemis" ]
   workflow_dispatch:
 
 jobs:
@@ -60,9 +60,32 @@ jobs:
           export/android/debug_keystore_pass = "android"
           EOF
 
-      - name: Import project
+      - name: Import project (échoue sur erreurs de ressources)
         run: |
-          ./godot --headless --editor --quit
+          set -o pipefail
+          ./godot --headless --import 2>&1 | tee /tmp/godot_import.log
+          echo "=== Résumé erreurs import ==="
+          if grep -n "ERROR" /tmp/godot_import.log; then
+            echo "ERREUR: des erreurs ont été détectées pendant l'import."
+            exit 1
+          fi
+          echo "Import OK (aucune erreur)."
+
+      - name: Test headless - enemy.tscn
+        run: |
+          set -o pipefail
+          ./godot --headless -s res://tools/test_enemy.gd 2>&1 | tee /tmp/godot_test_enemy.log
+          status=${PIPESTATUS[0]}
+          echo "=== Exit code: $status ==="
+          if [ "$status" -ne 0 ]; then
+            echo "ERREUR: le test enemy.tscn a échoué (exit $status)."
+            exit "$status"
+          fi
+          if grep -n "ERROR" /tmp/godot_test_enemy.log | grep -v "ERROR: Cannot create pipe from command: \"xdg-user-dir"; then
+            echo "ERREUR: erreurs détectées pendant le test enemy.tscn."
+            exit 1
+          fi
+          echo "Test enemy.tscn OK."
 
       - name: Export debug APK
         env:

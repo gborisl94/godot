@@ -39,6 +39,15 @@ var joystick_radius: float = 90.0
 var joystick_touch_index: int = -1
 var joystick_vector: Vector2 = Vector2.ZERO
 
+# Menu principal
+var ui_canvas: CanvasLayer
+var menu_canvas: CanvasLayer
+var jeu_demarre: bool = false
+
+# Menu pause
+var pause_canvas: CanvasLayer
+var pause_menu_visible: bool = false
+
 const EnnemiIA = preload("res://ennemi_ia.gd")
 
 func _ready():
@@ -134,39 +143,39 @@ func _ready():
 	camera.current = true
 	joueur.add_child(camera)
 
-	# Arme
+	# Arme procédurale (formes simples, fiable sans import)
 	arme = Node3D.new()
 	arme.name = "Arme"
-	arme.position = position_initiale_arme
+	arme.position = position_initiale_arme  # Vector3(0.3, -0.3, -0.5) en bas à droite de la caméra
 	camera.add_child(arme)
 
 	var mat_arme = StandardMaterial3D.new()
 	mat_arme.albedo_color = Color(0.12, 0.12, 0.12)
 	mat_arme.roughness = 0.6
-	mat_arme.metallic = 0.3
+	mat_arme.metallic = 0.4
 
-	var corps = MeshInstance3D.new()
-	var box_corps = BoxMesh.new()
-	box_corps.size = Vector3(0.08, 0.1, 0.38)
-	corps.mesh = box_corps
-	corps.material_override = mat_arme
-	arme.add_child(corps)
+	# Canon (cylindre) pointant vers l'avant
+	var canon = MeshInstance3D.new()
+	canon.name = "Canon"
+	var cyl = CylinderMesh.new()
+	cyl.top_radius = 0.03
+	cyl.bottom_radius = 0.04
+	cyl.height = 0.42
+	canon.mesh = cyl
+	canon.material_override = mat_arme
+	canon.rotation_degrees = Vector3(90, 0, 0)  # oriente le cylindre vers -Z
+	canon.position = Vector3(0.0, 0.0, -0.1)
+	arme.add_child(canon)
 
+	# Poignée / chargeur (petit bloc sous le canon)
 	var poignee = MeshInstance3D.new()
+	poignee.name = "Poignee"
 	var box_poignee = BoxMesh.new()
 	box_poignee.size = Vector3(0.07, 0.16, 0.1)
 	poignee.mesh = box_poignee
 	poignee.material_override = mat_arme
-	poignee.position = Vector3(0.0, -0.12, 0.08)
+	poignee.position = Vector3(0.0, -0.12, 0.05)
 	arme.add_child(poignee)
-
-	var chargeur = MeshInstance3D.new()
-	var box_chargeur = BoxMesh.new()
-	box_chargeur.size = Vector3(0.06, 0.12, 0.08)
-	chargeur.mesh = box_chargeur
-	chargeur.material_override = mat_arme
-	chargeur.position = Vector3(0.0, -0.1, -0.05)
-	arme.add_child(chargeur)
 
 	muzzle_flash = MeshInstance3D.new()
 	var flash_mesh = BoxMesh.new()
@@ -179,7 +188,7 @@ func _ready():
 	flash_mat.emission_energy_multiplier = 4.0
 	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	muzzle_flash.material_override = flash_mat
-	muzzle_flash.position = Vector3(0.0, 0.02, -0.22)
+	muzzle_flash.position = Vector3(0.0, 0.0, -0.35)
 	muzzle_flash.visible = false
 	arme.add_child(muzzle_flash)
 
@@ -191,11 +200,20 @@ func _ready():
 	add_child(lumiere)
 
 	# UI
-	var canvas = CanvasLayer.new()
-	canvas.name = "UI"
-	add_child(canvas)
+	ui_canvas = CanvasLayer.new()
+	ui_canvas.name = "UI"
+	add_child(ui_canvas)
+	var canvas = ui_canvas
+	ui_canvas.visible = false  # caché jusqu'au clic sur JOUER
 
-	var tex = load("res://icon.svg")
+	# Icônes UI (PNG réels dans assets/ui/, pas icon.svg Godot par défaut)
+	var tex_sprint = load("res://assets/ui/icon_sprint.png")
+	var tex_sauter = load("res://assets/ui/icon_jump.png")
+	var tex_tirer = load("res://assets/ui/icon_shoot.png")
+	# Fallback génération si une texture manque
+	if tex_sprint == null: tex_sprint = _make_button_texture(128, Color(0.25, 0.55, 0.2, 0.85), "sprint")
+	if tex_sauter == null: tex_sauter = _make_button_texture(128, Color(0.2, 0.45, 0.8, 0.85), "jump")
+	if tex_tirer == null: tex_tirer = _make_button_texture(128, Color(0.8, 0.25, 0.2, 0.85), "shoot")
 
 	# Ancien D-pad (masqué)
 	for cfg in [[Vector2(100,400),"gauche"], [Vector2(300,400),"droite"], [Vector2(200,300),"haut"], [Vector2(200,500),"bas"]]:
@@ -203,7 +221,6 @@ func _ready():
 		b.position = cfg[0]
 		b.shape = RectangleShape2D.new()
 		b.shape.size = Vector2(100, 100)
-		if tex: b.texture_normal = tex
 		var nom = cfg[1]
 		b.pressed.connect(func(): _set_dir(nom, true))
 		b.released.connect(func(): _set_dir(nom, false))
@@ -218,7 +235,7 @@ func _ready():
 	btn_sprint.position = Vector2(880, 300)
 	btn_sprint.shape = RectangleShape2D.new()
 	btn_sprint.shape.size = Vector2(100, 100)
-	if tex: btn_sprint.texture_normal = tex
+	btn_sprint.texture_normal = tex_sprint
 	btn_sprint.pressed.connect(func(): en_sprint = true)
 	btn_sprint.released.connect(func(): en_sprint = false)
 	canvas.add_child(btn_sprint)
@@ -236,10 +253,17 @@ func _ready():
 	btn_sauter.position = Vector2(1000, 300)
 	btn_sauter.shape = RectangleShape2D.new()
 	btn_sauter.shape.size = Vector2(100, 100)
-	if tex: btn_sauter.texture_normal = tex
+	btn_sauter.texture_normal = tex_sauter
 	btn_sauter.pressed.connect(func(): bouton_sauter = true)
 	btn_sauter.released.connect(func(): bouton_sauter = false)
 	canvas.add_child(btn_sauter)
+
+	var label_sauter = Label.new()
+	label_sauter.text = "SAUTER"
+	label_sauter.position = Vector2(1005, 275)
+	label_sauter.add_theme_font_size_override("font_size", 22)
+	label_sauter.add_theme_color_override("font_color", Color(0.6, 0.85, 1.0))
+	canvas.add_child(label_sauter)
 
 	# Bouton Tirer
 	var btn_tirer = TouchScreenButton.new()
@@ -247,9 +271,16 @@ func _ready():
 	btn_tirer.position = Vector2(1000, 420)
 	btn_tirer.shape = RectangleShape2D.new()
 	btn_tirer.shape.size = Vector2(100, 100)
-	if tex: btn_tirer.texture_normal = tex
+	btn_tirer.texture_normal = tex_tirer
 	btn_tirer.pressed.connect(_on_tirer_pressed)
 	canvas.add_child(btn_tirer)
+
+	var label_tirer = Label.new()
+	label_tirer.text = "TIRER"
+	label_tirer.position = Vector2(1015, 395)
+	label_tirer.add_theme_font_size_override("font_size", 22)
+	label_tirer.add_theme_color_override("font_color", Color(1.0, 0.7, 0.6))
+	canvas.add_child(label_tirer)
 
 	# Bouton Recharger
 	var btn_recharger = Button.new()
@@ -301,6 +332,22 @@ func _ready():
 	label_munitions.add_theme_color_override("font_color", Color(1, 1, 1))
 	canvas.add_child(label_munitions)
 
+	# Bouton Pause (en haut à droite, à côté des munitions)
+	var btn_pause = Button.new()
+	btn_pause.name = "BoutonPause"
+	btn_pause.text = "II"
+	btn_pause.anchor_left = 1.0
+	btn_pause.anchor_top = 0.0
+	btn_pause.anchor_right = 1.0
+	btn_pause.anchor_bottom = 0.0
+	btn_pause.offset_left = -300
+	btn_pause.offset_top = 20
+	btn_pause.offset_right = -230
+	btn_pause.offset_bottom = 70
+	btn_pause.add_theme_font_size_override("font_size", 30)
+	btn_pause.pressed.connect(_on_pause_pressed)
+	canvas.add_child(btn_pause)
+
 	# Overlay dégâts (flash rouge)
 	ecran_degats = ColorRect.new()
 	ecran_degats.color = Color(1, 0, 0, 0)
@@ -344,6 +391,204 @@ func _ready():
 	timer_respawn.one_shot = false
 	timer_respawn.timeout.connect(_respawn_cibles)
 	add_child(timer_respawn)
+
+	# Menu pause (caché par défaut)
+	_creer_menu_pause()
+
+	# Menu principal (affiché au démarrage)
+	_creer_menu_principal()
+	get_tree().paused = true
+
+func _creer_menu_principal() -> void:
+	menu_canvas = CanvasLayer.new()
+	menu_canvas.name = "MenuPrincipal"
+	menu_canvas.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(menu_canvas)
+
+	var fond = ColorRect.new()
+	fond.color = Color(0.05, 0.07, 0.1, 0.92)
+	fond.anchor_left = 0.0
+	fond.anchor_top = 0.0
+	fond.anchor_right = 1.0
+	fond.anchor_bottom = 1.0
+	fond.offset_left = 0
+	fond.offset_top = 0
+	fond.offset_right = 0
+	fond.offset_bottom = 0
+	menu_canvas.add_child(fond)
+
+	var titre = Label.new()
+	titre.text = "MON JEU FPS"
+	titre.anchor_left = 0.5
+	titre.anchor_top = 0.0
+	titre.anchor_right = 0.5
+	titre.anchor_bottom = 0.0
+	titre.offset_left = -300
+	titre.offset_top = 120
+	titre.offset_right = 300
+	titre.offset_bottom = 220
+	titre.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	titre.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	titre.add_theme_font_size_override("font_size", 72)
+	titre.add_theme_color_override("font_color", Color(1, 1, 1))
+	menu_canvas.add_child(titre)
+
+	var sous_titre = Label.new()
+	sous_titre.text = "Prêt pour le combat ?"
+	sous_titre.anchor_left = 0.5
+	sous_titre.anchor_top = 0.0
+	sous_titre.anchor_right = 0.5
+	sous_titre.anchor_bottom = 0.0
+	sous_titre.offset_left = -250
+	sous_titre.offset_top = 210
+	sous_titre.offset_right = 250
+	sous_titre.offset_bottom = 260
+	sous_titre.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sous_titre.add_theme_font_size_override("font_size", 28)
+	sous_titre.add_theme_color_override("font_color", Color(0.8, 0.85, 1.0))
+	menu_canvas.add_child(sous_titre)
+
+	var btn_jouer = Button.new()
+	btn_jouer.text = "JOUER"
+	btn_jouer.anchor_left = 0.5
+	btn_jouer.anchor_top = 0.5
+	btn_jouer.anchor_right = 0.5
+	btn_jouer.anchor_bottom = 0.5
+	btn_jouer.offset_left = -160
+	btn_jouer.offset_top = -40
+	btn_jouer.offset_right = 160
+	btn_jouer.offset_bottom = 40
+	btn_jouer.add_theme_font_size_override("font_size", 42)
+	btn_jouer.process_mode = Node.PROCESS_MODE_ALWAYS
+	btn_jouer.pressed.connect(_on_jouer_pressed)
+	menu_canvas.add_child(btn_jouer)
+
+	var btn_quitter = Button.new()
+	btn_quitter.text = "QUITTER"
+	btn_quitter.anchor_left = 0.5
+	btn_quitter.anchor_top = 0.5
+	btn_quitter.anchor_right = 0.5
+	btn_quitter.anchor_bottom = 0.5
+	btn_quitter.offset_left = -160
+	btn_quitter.offset_top = 70
+	btn_quitter.offset_right = 160
+	btn_quitter.offset_bottom = 140
+	btn_quitter.add_theme_font_size_override("font_size", 34)
+	btn_quitter.process_mode = Node.PROCESS_MODE_ALWAYS
+	btn_quitter.pressed.connect(_on_quitter_pressed)
+	menu_canvas.add_child(btn_quitter)
+
+func _on_jouer_pressed() -> void:
+	jeu_demarre = true
+	if menu_canvas:
+		menu_canvas.visible = false
+	if ui_canvas:
+		ui_canvas.visible = true
+	get_tree().paused = false
+
+func _on_quitter_pressed() -> void:
+	get_tree().quit()
+
+func _creer_menu_pause() -> void:
+	pause_canvas = CanvasLayer.new()
+	pause_canvas.name = "MenuPause"
+	pause_canvas.process_mode = Node.PROCESS_MODE_ALWAYS
+	pause_canvas.visible = false
+	add_child(pause_canvas)
+
+	var fond = ColorRect.new()
+	fond.color = Color(0, 0, 0, 0.55)
+	fond.anchor_left = 0.0
+	fond.anchor_top = 0.0
+	fond.anchor_right = 1.0
+	fond.anchor_bottom = 1.0
+	fond.offset_left = 0
+	fond.offset_top = 0
+	fond.offset_right = 0
+	fond.offset_bottom = 0
+	pause_canvas.add_child(fond)
+
+	var titre = Label.new()
+	titre.text = "PAUSE"
+	titre.anchor_left = 0.5
+	titre.anchor_top = 0.0
+	titre.anchor_right = 0.5
+	titre.anchor_bottom = 0.0
+	titre.offset_left = -200
+	titre.offset_top = 120
+	titre.offset_right = 200
+	titre.offset_bottom = 200
+	titre.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	titre.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	titre.add_theme_font_size_override("font_size", 64)
+	titre.add_theme_color_override("font_color", Color(1, 1, 1))
+	pause_canvas.add_child(titre)
+
+	var btn_reprendre = Button.new()
+	btn_reprendre.text = "Reprendre"
+	btn_reprendre.anchor_left = 0.5
+	btn_reprendre.anchor_top = 0.5
+	btn_reprendre.anchor_right = 0.5
+	btn_reprendre.anchor_bottom = 0.5
+	btn_reprendre.offset_left = -160
+	btn_reprendre.offset_top = -90
+	btn_reprendre.offset_right = 160
+	btn_reprendre.offset_bottom = -20
+	btn_reprendre.add_theme_font_size_override("font_size", 34)
+	btn_reprendre.process_mode = Node.PROCESS_MODE_ALWAYS
+	btn_reprendre.pressed.connect(_on_reprendre_pressed)
+	pause_canvas.add_child(btn_reprendre)
+
+	var btn_recommencer = Button.new()
+	btn_recommencer.text = "Recommencer"
+	btn_recommencer.anchor_left = 0.5
+	btn_recommencer.anchor_top = 0.5
+	btn_recommencer.anchor_right = 0.5
+	btn_recommencer.anchor_bottom = 0.5
+	btn_recommencer.offset_left = -160
+	btn_recommencer.offset_top = 10
+	btn_recommencer.offset_right = 160
+	btn_recommencer.offset_bottom = 80
+	btn_recommencer.add_theme_font_size_override("font_size", 34)
+	btn_recommencer.process_mode = Node.PROCESS_MODE_ALWAYS
+	btn_recommencer.pressed.connect(_on_recommencer_pressed)
+	pause_canvas.add_child(btn_recommencer)
+
+	var btn_quitter_pause = Button.new()
+	btn_quitter_pause.text = "Quitter"
+	btn_quitter_pause.anchor_left = 0.5
+	btn_quitter_pause.anchor_top = 0.5
+	btn_quitter_pause.anchor_right = 0.5
+	btn_quitter_pause.anchor_bottom = 0.5
+	btn_quitter_pause.offset_left = -160
+	btn_quitter_pause.offset_top = 110
+	btn_quitter_pause.offset_right = 160
+	btn_quitter_pause.offset_bottom = 180
+	btn_quitter_pause.add_theme_font_size_override("font_size", 34)
+	btn_quitter_pause.process_mode = Node.PROCESS_MODE_ALWAYS
+	btn_quitter_pause.pressed.connect(_on_quitter_pressed)
+	pause_canvas.add_child(btn_quitter_pause)
+
+func _on_pause_pressed() -> void:
+	if not jeu_demarre:
+		return
+	if pause_menu_visible:
+		_on_reprendre_pressed()
+		return
+	pause_menu_visible = true
+	if pause_canvas:
+		pause_canvas.visible = true
+	get_tree().paused = true
+
+func _on_reprendre_pressed() -> void:
+	pause_menu_visible = false
+	if pause_canvas:
+		pause_canvas.visible = false
+	get_tree().paused = false
+
+func _on_recommencer_pressed() -> void:
+	get_tree().paused = false
+	get_tree().reload_current_scene()
 
 func _set_dir(nom: String, val: bool) -> void:
 	match nom:
@@ -417,6 +662,69 @@ func _creer_joystick(canvas: CanvasLayer):
 	lbl.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
 	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(lbl)
+
+func _make_button_texture(size_px: int, bg: Color, kind: String) -> Texture2D:
+	# Génère une icône de bouton simple (carré arrondi + symbole) sans ressource externe.
+	var img = Image.create(size_px, size_px, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var center = Vector2(size_px / 2.0, size_px / 2.0)
+	var half = size_px / 2.0 - 4.0
+	var radius = 18.0
+	for y in range(size_px):
+		for x in range(size_px):
+			var p = Vector2(x + 0.5, y + 0.5)
+			# distance au rectangle arrondi centré
+			var q = Vector2(abs(p.x - center.x) - (half - radius), abs(p.y - center.y) - (half - radius))
+			var d = Vector2(max(q.x, 0.0), max(q.y, 0.0)).length() + min(max(q.x, q.y), 0.0) - radius
+			if d <= 0.0:
+				img.set_pixel(x, y, bg)
+			elif d <= 2.0:
+				img.set_pixel(x, y, Color(1, 1, 1, 0.9))
+	# Symbole blanc simple
+	var fg = Color(1, 1, 1, 0.95)
+	if kind == "shoot":
+		# viseur / croix
+		for i in range(20, size_px - 20):
+			if abs(i - int(center.y)) <= 2 or abs(i - int(center.x)) <= 2:
+				if abs(i - int(center.x)) <= 2:
+					img.set_pixel(int(center.x), i, fg)
+					img.set_pixel(int(center.x) - 1, i, fg)
+					img.set_pixel(int(center.x) + 1, i, fg)
+				if abs(i - int(center.y)) <= 2:
+					img.set_pixel(i, int(center.y), fg)
+					img.set_pixel(i, int(center.y) - 1, fg)
+					img.set_pixel(i, int(center.y) + 1, fg)
+		# point central
+		for dy in range(-3, 4):
+			for dx in range(-3, 4):
+				if dx * dx + dy * dy <= 9:
+					img.set_pixel(int(center.x) + dx, int(center.y) + dy, fg)
+	elif kind == "jump":
+		# flèche vers le haut
+		for row in range(0, 28):
+			var w = row
+			var y = int(center.y) - 18 + row
+			for dx in range(-w, w + 1):
+				var x = int(center.x) + dx
+				if x >= 0 and x < size_px and y >= 0 and y < size_px:
+					img.set_pixel(x, y, fg)
+		for y in range(int(center.y) + 2, int(center.y) + 26):
+			for dx in range(-6, 7):
+				var x = int(center.x) + dx
+				if x >= 0 and x < size_px and y >= 0 and y < size_px:
+					img.set_pixel(x, y, fg)
+	elif kind == "sprint":
+		# double chevron >>
+		for chev in [ -10, 10 ]:
+			for row in range(0, 22):
+				for t in range(0, 4):
+					var x = int(center.x) + chev - 10 + row
+					var y1 = int(center.y) - row + t
+					var y2 = int(center.y) + row + t
+					for yy in [y1, y2]:
+						if x >= 0 and x < size_px and yy >= 0 and yy < size_px:
+							img.set_pixel(x, yy, fg)
+	return ImageTexture.create_from_image(img)
 
 func _make_circle_texture(size_px: int, fill: Color, stroke: Color, stroke_width: float) -> Texture2D:
 	var img = Image.create(size_px, size_px, false, Image.FORMAT_RGBA8)
@@ -493,14 +801,46 @@ func _creer_cibles():
 		_spawn_une_cible(p, float(i) * 0.9)
 		i += 1
 
+func _trouver_animation_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node
+	for child in node.get_children():
+		var found = _trouver_animation_player(child)
+		if found:
+			return found
+	return null
+
+func _ajouter_balancement_procedural(node: Node3D) -> void:
+	# Balancement simple (animation procédurale) via Tween en boucle
+	var base_rot = node.rotation_degrees
+	var tween = create_tween()
+	tween.set_loops()
+	tween.tween_property(node, "rotation_degrees:z", base_rot.z + 4.0, 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_property(node, "rotation_degrees:z", base_rot.z - 4.0, 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_property(node, "rotation_degrees:z", base_rot.z, 0.2).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
 func _spawn_une_cible(p: Vector3, decalage: float):
+	# Préfère la nouvelle scène Kenney (scenes/enemy.tscn)
+	var scene_path = "res://scenes/enemy.tscn"
+	if ResourceLoader.exists(scene_path):
+		var scene_enemy = load(scene_path)
+		if scene_enemy is PackedScene:
+			var cible = scene_enemy.instantiate()
+			cible.name = "Ennemi"
+			add_child(cible)
+			cible.setup_patrouille(p.x, p.y, p.z, decalage)
+			return
+		else:
+			push_warning("Enemy spawn fallback: '%s' chargé mais n'est pas une PackedScene (type=%s). Cube rouge utilisé." % [scene_path, typeof(scene_enemy)])
+	else:
+		push_warning("Enemy spawn fallback: '%s' introuvable (ResourceLoader.exists=false). Cube rouge utilisé." % scene_path)
+
+	# Fallback : ancien ennemi procédural (cube rouge)
 	var cible = CharacterBody3D.new()
 	cible.name = "Ennemi"
-	# Script IA
 	cible.set_script(EnnemiIA)
 	cible.position = p
 
-	# Mesh corps
 	var mesh = MeshInstance3D.new()
 	mesh.name = "Mesh"
 	var box = BoxMesh.new()
@@ -511,7 +851,6 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	mesh.material_override = mat
 	cible.add_child(mesh)
 
-	# Collision corps
 	var col = CollisionShape3D.new()
 	col.name = "CollisionCorps"
 	var shape = BoxShape3D.new()
@@ -519,7 +858,6 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	col.shape = shape
 	cible.add_child(col)
 
-	# Zone tête (headshot) - Area3D au-dessus
 	var tete = Area3D.new()
 	tete.name = "Tete"
 	tete.position = Vector3(0, 0.95, 0)
@@ -532,7 +870,6 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	tete.add_child(col_tete)
 	cible.add_child(tete)
 
-	# Zone de détection du joueur
 	var zone = Area3D.new()
 	zone.name = "ZoneDetection"
 	var col_zone = CollisionShape3D.new()
@@ -542,7 +879,6 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	zone.add_child(col_zone)
 	cible.add_child(zone)
 
-	# Ligne de vue (RayCast3D)
 	var ray = RayCast3D.new()
 	ray.name = "LigneDeVue"
 	ray.enabled = true
@@ -551,14 +887,12 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	ray.collision_mask = 1
 	cible.add_child(ray)
 
-	# NavigationAgent3D
 	var nav = NavigationAgent3D.new()
 	nav.name = "NavigationAgent3D"
 	nav.path_desired_distance = 0.5
 	nav.target_desired_distance = 0.5
 	cible.add_child(nav)
 
-	# Timer de tir
 	var timer_tir = Timer.new()
 	timer_tir.name = "TimerTir"
 	timer_tir.wait_time = 1.5
@@ -566,11 +900,7 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	timer_tir.autostart = true
 	cible.add_child(timer_tir)
 
-	# IMPORTANT : ajouter à la scène APRÈS avoir créé les enfants,
-	# sinon les @onready de ennemi_ia.gd échouent et _ready() ne s'exécute
-	# pas complètement (groupes "cibles"/"ennemis" jamais ajoutés => pas de dégâts).
 	add_child(cible)
-	# Init patrouille (après add_child pour que global_position soit valide)
 	cible.setup_patrouille(p.x, p.y, p.z, decalage)
 
 const MAX_ENNEMIS := 5
