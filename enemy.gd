@@ -31,6 +31,12 @@ var _mat_flash: StandardMaterial3D = null
 var _mesh_nodes: Array[MeshInstance3D] = []
 var _current_anim: String = ""
 
+# Mapping sémantique -> nom réel dans l'AnimationPlayer
+var _anim_map: Dictionary = {} # "idle"/"walk"/"run"/"attack"/"death" -> String
+var _has_any_animation: bool = false
+var _proc_sway_time: float = 0.0
+var _death_anim_playing: bool = false
+
 func _ready():
 	vie = vie_max
 	add_to_group("cibles")
@@ -39,13 +45,13 @@ func _ready():
 	base_y = global_position.y
 	base_z = global_position.z
 
-	# Trouver l'AnimationPlayer et les meshes du modèle Kenney
 	_anim_player = _trouver_animation_player(self)
 	_collect_meshes(self)
+	_masquer_meshes_armes(self)
+	_desactiver_ombres()
 	_appliquer_skin()
-	_charger_animations_kenney()
+	_setup_animations()
 
-	# Matériaux flash dégâts (appliqués sur les meshes du modèle)
 	_mat_flash = StandardMaterial3D.new()
 	_mat_flash.albedo_color = Color(1, 1, 1)
 	_mat_flash.emission_enabled = true
@@ -65,6 +71,9 @@ func _ready():
 		ligne_vue.collide_with_areas = false
 		ligne_vue.collide_with_bodies = true
 
+	if _anim_player and not _anim_player.animation_finished.is_connected(_on_animation_finished):
+		_anim_player.animation_finished.connect(_on_animation_finished)
+
 	_jouer_anim("idle")
 
 func _trouver_animation_player(node: Node) -> AnimationPlayer:
@@ -82,13 +91,28 @@ func _collect_meshes(node: Node) -> void:
 	for child in node.get_children():
 		_collect_meshes(child)
 
+func _masquer_meshes_armes(node: Node) -> void:
+	# Masque les armes embarquées dans le modèle (réduit le coût de rendu)
+	if node is MeshInstance3D:
+		var n = String(node.name).to_lower()
+		for kw in ["pistol", "slide", "trigger", "clip", "bullet", "gun", "weapon", "arme"]:
+			if kw in n:
+				node.visible = false
+				node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				break
+	for child in node.get_children():
+		_masquer_meshes_armes(child)
+
+func _desactiver_ombres() -> void:
+	for m in _mesh_nodes:
+		if is_instance_valid(m):
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
 func _appliquer_skin() -> void:
 	# Applique une skin PNG Kenney sur le mesh du personnage (style rétro, filtre Nearest)
+	# Uniquement si une texture est explicitement fournie (ennemi Kenney).
+	# Ne pas écraser les matériaux embarqués (ex: terroriste GLB).
 	var tex: Texture2D = skin_texture
-	if tex == null:
-		var skin_path = "res://assets/kenney_characters/Skins/zombieMaleA.png"
-		if ResourceLoader.exists(skin_path):
-			tex = load(skin_path)
 	if tex == null:
 		return
 	_mat_normal = StandardMaterial3D.new()
@@ -96,12 +120,120 @@ func _appliquer_skin() -> void:
 	_mat_normal.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	_mat_normal.roughness = 1.0
 	for m in _mesh_nodes:
-		# Ne pas toucher au mesh "Flash"/debug, cibler le modèle
 		m.material_override = _mat_normal
+
+func _setup_animations() -> void:
+	if _anim_player == null:
+		_has_any_animation = false
+		push_warning("ENEMY: aucun AnimationPlayer trouvé sur '%s'. Animations procédurales utilisées." % name)
+		return
+
+	# 1) Charger les anims Kenney séparées si disponibles (compat ancien ennemi)
+	_charger_animations_kenney()
+
+	var noms: Array = []
+	for a in _anim_player.get_animation_list():
+		noms.append(String(a))
+	_has_any_animation = noms.size() > 0
+
+	if not _has_any_animation:
+		push_warning("ENEMY: aucune animation disponible sur '%s'. Animations procédurales utilisées." % name)
+		return
+
+	print("ENEMY animations (%d): %s" % [noms.size(), noms])
+
+	# 2) Mapper les noms sémantiques vers les noms réels
+	_anim_map["idle"] = _resoudre_nom_anim(["idle", "tpose", "t-pose", "stand", "breath"])
+	_anim_map["walk"] = _resoudre_nom_anim(["walk", "marche"])
+	_anim_map["run"] = _resoudre_nom_anim(["run", "sprint", "jog"])
+	_anim_map["attack"] = _resoudre_nom_anim(["attack", "shoot", "fire", "hit", "punch", "slash"])
+	_anim_map["death"] = _resoudre_nom_anim(["death", "die", "dead", "fall", "mort"])
+
+	# Si on n'a qu'une seule anim "tpose&idle" ou similaire, la mapper à idle
+	if _anim_map["idle"] == "" and noms.size() == 1:
+		_anim_map["idle"] = noms[0]
+
+	# Warnings pour les anims attendues manquantes (utile pour debug)
+	for wanted in ["idle", "walk", "run", "attack", "death"]:
+		if _anim_map.get(wanted, "") == "":
+			push_warning("ENEMY: animation '%s' introuvable. Disponibles: %s" % [wanted, noms])
+
+	# 3) Configurer les loop modes
+	_set_loop(_anim_map.get("idle", ""), true)
+	_set_loop(_anim_map.get("walk", ""), true)
+	_set_loop(_anim_map.get("run", ""), true)
+	_set_loop(_anim_map.get("attack", ""), false)
+	_set_loop(_anim_map.get("death", ""), false)
+
+	# 4) Vérifier les chemins de pistes d'animation
+	_verifier_pistes_animations()
+
+func _resoudre_nom_anim(candidats: Array) -> String:
+	if _anim_player == null:
+		return ""
+	var anims = _anim_player.get_animation_list()
+	# Exact (case-insensitive)
+	for c in candidats:
+		for a in anims:
+			if String(a).to_lower() == String(c).to_lower():
+				return String(a)
+	# Contient
+	for c in candidats:
+		for a in anims:
+			if String(c).to_lower() in String(a).to_lower():
+				return String(a)
+	return ""
+
+func _set_loop(anim_name: String, loop: bool) -> void:
+	if anim_name == "" or _anim_player == null:
+		return
+	if not _anim_player.has_animation(anim_name):
+		return
+	var a = _anim_player.get_animation(anim_name)
+	if a:
+		a.loop_mode = Animation.LOOP_LINEAR if loop else Animation.LOOP_NONE
+
+func _verifier_pistes_animations() -> void:
+	if _anim_player == null:
+		return
+	var skeleton = _trouver_skeleton(self)
+	var skel_name = skeleton.name if skeleton else ""
+	for anim_key in _anim_map.keys():
+		var anim_name = _anim_map.get(anim_key, "")
+		if anim_name == "" or not _anim_player.has_animation(anim_name):
+			continue
+		var a = _anim_player.get_animation(anim_name)
+		if a == null:
+			continue
+		var bad = 0
+		for i in range(a.get_track_count()):
+			var path = String(a.track_get_path(i))
+			# Les pistes squelettes sont de la forme "Skeleton3D:bone" ou "../..:bone"
+			# On vérifie que le nœud ciblé existe depuis l'AnimationPlayer
+			var node_part = path.split(":")[0] if ":" in path else path
+			if node_part == "":
+				continue
+			var target = _anim_player.get_node_or_null(NodePath(node_part))
+			if target == null:
+				bad += 1
+				if bad <= 3:
+					push_warning("ENEMY: piste anim '%s' (%s) chemin introuvable: %s" % [anim_key, anim_name, path])
+		if bad > 0:
+			push_warning("ENEMY: %d piste(s) invalide(s) pour anim '%s' (%s). Skeleton=%s" % [bad, anim_key, anim_name, skel_name])
+
+func _trouver_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node
+	for child in node.get_children():
+		var found = _trouver_skeleton(child)
+		if found:
+			return found
+	return null
 
 func _charger_animations_kenney() -> void:
 	# Charge idle/run/jump depuis les fichiers FBX séparés du pack Kenney
 	# et les met dans l'AnimationPlayer du modèle. Loop sur idle et run.
+	# (Compatibilité avec l'ancien ennemi Kenney.)
 	if _anim_player == null:
 		return
 
@@ -121,40 +253,30 @@ func _charger_animations_kenney() -> void:
 		_anim_player.add_animation_library("", lib)
 
 	for anim_name in anim_files.keys():
-		# Ne pas écraser si déjà présent (ex: définie dans la scène)
+		# Ne pas écraser si déjà présent (ex: définie dans la scène/GLB)
 		if _anim_player.has_animation(anim_name):
 			var existing = _anim_player.get_animation(anim_name)
 			if existing and anim_name in loop_anims:
 				existing.loop_mode = Animation.LOOP_LINEAR
 			continue
 		var path = anim_files[anim_name]
-		var res = load(path) if ResourceLoader.exists(path) else null
+		if not ResourceLoader.exists(path):
+			continue
+		var res = load(path)
 		if res == null:
 			continue
 		var anim: Animation = _extraire_animation(res)
 		if anim == null:
 			continue
-		# Dupliquer pour pouvoir modifier le loop mode sans toucher la ressource importée
 		anim = anim.duplicate()
 		if anim_name in loop_anims:
 			anim.loop_mode = Animation.LOOP_LINEAR
 		else:
 			anim.loop_mode = Animation.LOOP_NONE
-		# Godot 4 AnimationLibrary.add_animation prend (name, animation)
 		if not lib.has_animation(anim_name):
 			lib.add_animation(anim_name, anim)
 
-	# Si rien n'a été chargé, tenter de jouer la première anim dispo
-	if not _anim_player.has_animation("idle"):
-		var anims = _anim_player.get_animation_list()
-		for an in anims:
-			var al = String(an).to_lower()
-			if "idle" in al or "stand" in al:
-				# alias
-				pass
-
 func _extraire_animation(res: Resource) -> Animation:
-	# L'FBX importé peut être une PackedScene (avec AnimationPlayer) ou autre
 	if res is Animation:
 		return res
 	if res is PackedScene:
@@ -167,31 +289,50 @@ func _extraire_animation(res: Resource) -> Animation:
 				var dup = a.duplicate() if a else null
 				inst.free()
 				return dup
-		# Parfois l'animation est directement accessible via AnimationLibrary
 		inst.free()
-	# Certains imports exposent une AnimationLibrary
 	if res is AnimationLibrary:
 		var list = res.get_animation_list()
 		if list.size() > 0:
 			return res.get_animation(list[0])
 	return null
 
-func _jouer_anim(nom: String) -> void:
+func _nom_anim_semantique(semantic: String) -> String:
+	return String(_anim_map.get(semantic, ""))
+
+func _jouer_anim(semantic: String) -> void:
+	if mort and semantic != "death":
+		return
 	if _anim_player == null:
+		_current_anim = semantic
 		return
-	if _current_anim == nom:
-		return
-	if _anim_player.has_animation(nom):
-		_anim_player.play(nom)
-		_current_anim = nom
-		return
-	# Fallback: chercher une anim qui contient le nom
-	var anims = _anim_player.get_animation_list()
-	for an in anims:
-		if nom.to_lower() in String(an).to_lower():
-			_anim_player.play(an)
-			_current_anim = nom
+	var real = _nom_anim_semantique(semantic)
+	if real == "":
+		# Fallback : si on demande walk mais qu'on n'a que run (ou l'inverse)
+		if semantic == "walk":
+			real = _nom_anim_semantique("run")
+		elif semantic == "run":
+			real = _nom_anim_semantique("walk")
+	if real == "":
+		# Pas d'anim pour ce sémantique -> procédural / fallback
+		if _current_anim == semantic:
 			return
+		_current_anim = semantic
+		# Si on passe en walk/run sans anim dédiée, arrêter l'anim idle pour laisser le procédural
+		if semantic in ["walk", "run"] and _anim_player.is_playing():
+			# Ne pas couper une anim d'attaque/mort
+			var cur = String(_anim_player.current_animation)
+			var death_n = _nom_anim_semantique("death")
+			var attack_n = _nom_anim_semantique("attack")
+			if cur != death_n and cur != attack_n:
+				_anim_player.stop()
+		return
+	if _current_anim == semantic and _anim_player.is_playing():
+		return
+	if not _anim_player.has_animation(real):
+		push_warning("ENEMY: animation '%s' (résolue pour '%s') introuvable. Disponibles: %s" % [real, semantic, _anim_player.get_animation_list()])
+		return
+	_anim_player.play(real, 0.2)
+	_current_anim = semantic
 
 func setup_patrouille(px: float, py: float, pz: float, p_decalage: float) -> void:
 	base_x = px
@@ -202,6 +343,9 @@ func setup_patrouille(px: float, py: float, pz: float, p_decalage: float) -> voi
 
 func _physics_process(delta: float) -> void:
 	if mort:
+		# Laisser jouer l'anim de mort / chute procédurale
+		if not _has_any_animation or _nom_anim_semantique("death") == "":
+			_appliquer_chute_procedurale(delta)
 		return
 
 	if not is_on_floor():
@@ -215,6 +359,7 @@ func _physics_process(delta: float) -> void:
 		_patrouiller(delta)
 
 	_verifier_vue_et_tirer()
+	_appliquer_balancement_procedural(delta)
 
 func _patrouiller(delta: float) -> void:
 	var t = Time.get_ticks_msec() / 1000.0
@@ -223,10 +368,9 @@ func _patrouiller(delta: float) -> void:
 	var step = clamp(dir_x, -vitesse_patrouille * delta, vitesse_patrouille * delta)
 	global_position.x += step
 	global_position.z = base_z
-	# Garder l'orientation neutre en patrouille (oscillation sur X)
 	if abs(step) > 0.001:
 		_orienter_vers(Vector3(cible_x, global_position.y, base_z))
-	_jouer_anim("idle" if abs(step) < 0.01 else "run")
+	_jouer_anim("idle" if abs(step) < 0.01 else "walk")
 	velocity = Vector3.ZERO
 	move_and_slide()
 
@@ -263,16 +407,31 @@ func _poursuivre_joueur(delta: float) -> void:
 		_jouer_anim("idle")
 	move_and_slide()
 
+func _appliquer_balancement_procedural(delta: float) -> void:
+	# Balancement uniquement si pas d'animation jouable (modèle sans anim)
+	if _has_any_animation and _nom_anim_semantique(_current_anim) != "":
+		return
+	if model_root == null:
+		return
+	_proc_sway_time += delta
+	var amp = 0.06 if abs(velocity.x) + abs(velocity.z) > 0.1 else 0.02
+	model_root.rotation.z = sin(_proc_sway_time * 4.0) * amp
+
+func _appliquer_chute_procedurale(delta: float) -> void:
+	if model_root == null:
+		return
+	# Chute simple vers l'arrière
+	model_root.rotation.x = move_toward(model_root.rotation.x, -PI / 2.0, delta * 4.0)
+
 func _orienter_vers(cible: Vector3) -> void:
 	var dir = cible - global_position
 	dir.y = 0
 	if dir.length() < 0.001:
 		return
-	# Le modèle Kenney fait face à -Z ou +Z selon l'import; on ajuste via look_at
 	var target = global_position + dir.normalized()
 	if target.distance_to(global_position) > 0.01:
 		look_at(target, Vector3.UP)
-		# Kenney characters are typically facing +Z; rotate 180 if needed
+		# Beaucoup de modèles (Kenney/Sketchfab) font face à +Z ; rotate 180 si besoin
 		rotate_y(PI)
 
 func _verifier_vue_et_tirer() -> void:
@@ -295,6 +454,11 @@ func _tirer_sur_joueur() -> void:
 	peut_tirer = false
 	if timer_tir:
 		timer_tir.start()
+
+	# Animation d'attaque si disponible
+	var attack_name = _nom_anim_semantique("attack")
+	if attack_name != "":
+		_jouer_anim("attack")
 
 	var scene = get_tree().current_scene
 	if joueur_ref.has_method("prendre_degats"):
@@ -359,7 +523,52 @@ func mourir(headshot: bool = false) -> void:
 		scene.ennemi_tue(global_position, headshot)
 	else:
 		_spawn_explosion_locale(headshot)
+
+	# Jouer l'animation de mort si disponible, sinon chute procédurale puis disparition
+	var death_name = _nom_anim_semantique("death")
+	if death_name != "" and _anim_player and _anim_player.has_animation(death_name):
+		_death_anim_playing = true
+		_current_anim = "" # forcer la lecture
+		_anim_player.play(death_name, 0.2)
+		_current_anim = "death"
+		# Sécurité: si animation_finished ne se déclenche pas
+		var t = get_tree().create_timer(max(0.5, _anim_player.get_animation(death_name).length + 0.2))
+		t.timeout.connect(func():
+			if is_instance_valid(self) and _death_anim_playing:
+				_death_anim_playing = false
+				queue_free()
+		)
+		return
+
+	# Pas d'anim de mort : chute procédurale puis disparition
+	_death_anim_playing = false
+	if not _has_any_animation:
+		# laisser la chute procédurale se jouer un court instant
+		var t2 = get_tree().create_timer(0.5)
+		t2.timeout.connect(func():
+			if is_instance_valid(self):
+				queue_free()
+		)
+		return
 	queue_free()
+
+func _on_animation_finished(anim_name: StringName) -> void:
+	if not mort:
+		# Après une anim d'attaque (non loop), revenir à idle/run selon état
+		if _current_anim == "attack":
+			if en_poursuite:
+				_current_anim = ""
+				_jouer_anim("run")
+			else:
+				_current_anim = ""
+				_jouer_anim("idle")
+		return
+	# Mort : attendre la fin de l'anim de mort avant de supprimer
+	if _death_anim_playing:
+		var death_name = _nom_anim_semantique("death")
+		if death_name != "" and String(anim_name) == death_name:
+			_death_anim_playing = false
+			queue_free()
 
 func _spawn_explosion_locale(grosse: bool) -> void:
 	var scene = get_tree().current_scene

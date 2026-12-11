@@ -821,7 +821,10 @@ func _creer_cibles():
 		Vector3(5, 0.75, -5),
 		Vector3(0, 0.75, -8),
 		Vector3(-6, 0.75, -2),
-		Vector3(6, 0.75, -3)
+		Vector3(6, 0.75, -3),
+		Vector3(-3, 0.75, -10),
+		Vector3(3, 0.75, -10),
+		Vector3(0, 0.75, -3)
 	]
 	var i = 0
 	for p in positions:
@@ -849,36 +852,32 @@ func _ajouter_balancement_procedural(node: Node3D) -> void:
 var _enemy_fallback_reported := false
 
 func _spawn_une_cible(p: Vector3, decalage: float):
-	# Préfère la nouvelle scène Kenney (scenes/enemy.tscn)
-	var scene_path = "res://scenes/enemy.tscn"
-	var raison_fallback := ""
-	if ResourceLoader.exists(scene_path):
-		var scene_enemy = load(scene_path)
-		if scene_enemy is PackedScene:
-			var cible = scene_enemy.instantiate()
-			if cible == null:
-				raison_fallback = "instantiate() a retourné null pour '%s'" % scene_path
-			elif not cible.has_method("setup_patrouille"):
-				raison_fallback = "la scène '%s' n'a pas setup_patrouille() (script manquant/incompatible)" % scene_path
-				cible.free()
-			else:
-				cible.name = "Ennemi"
-				add_child(cible)
-				cible.setup_patrouille(p.x, p.y, p.z, decalage)
-				return
-		else:
-			raison_fallback = "load('%s') n'est pas une PackedScene (type=%s)" % [scene_path, typeof(scene_enemy)]
-	else:
-		raison_fallback = "ResourceLoader.exists('%s') == false" % scene_path
+	# Préfère la scène terroriste, puis fallback Kenney, puis cube rouge procédural.
+	var scene_path_primary = "res://scenes/enemy_terrorist.tscn"
+	var scene_path_fallback = "res://scenes/enemy.tscn"
 
-	# Fallback visible (pas silencieux) : raison exacte affichée à l'écran + console
+	var raison_primary := _essayer_spawn_scene(scene_path_primary, p, decalage)
+	if raison_primary == "":
+		return
+
+	# Fallback Kenney (ancien) - on affiche la raison exacte du premier échec
+	var msg_primary = "ENEMY TERRORIST FALLBACK: %s (fallback -> %s)" % [raison_primary, scene_path_fallback]
+	push_error(msg_primary)
+	printerr(msg_primary)
+	print(msg_primary)
+	_afficher_erreur_spawn(msg_primary)
+
+	var raison_fallback := _essayer_spawn_scene(scene_path_fallback, p, decalage)
+	if raison_fallback == "":
+		return
+
 	var msg = "ENEMY FALLBACK: %s" % raison_fallback
 	push_error(msg)
 	printerr(msg)
 	print(msg)
 	_afficher_erreur_spawn(msg)
 
-	# Fallback : ancien ennemi procédural (cube rouge)
+	# Fallback final : ancien ennemi procédural (cube rouge)
 	var cible = CharacterBody3D.new()
 	cible.name = "Ennemi"
 	cible.set_script(EnnemiIA)
@@ -946,7 +945,25 @@ func _spawn_une_cible(p: Vector3, decalage: float):
 	add_child(cible)
 	cible.setup_patrouille(p.x, p.y, p.z, decalage)
 
-const MAX_ENNEMIS := 5
+func _essayer_spawn_scene(scene_path: String, p: Vector3, decalage: float) -> String:
+	# Retourne "" si OK, sinon la raison exacte de l'échec.
+	if not ResourceLoader.exists(scene_path):
+		return "ResourceLoader.exists('%s') == false" % scene_path
+	var scene_enemy = load(scene_path)
+	if not (scene_enemy is PackedScene):
+		return "load('%s') n'est pas une PackedScene (type=%s)" % [scene_path, typeof(scene_enemy)]
+	var cible = scene_enemy.instantiate()
+	if cible == null:
+		return "instantiate() a retourné null pour '%s'" % scene_path
+	if not cible.has_method("setup_patrouille"):
+		cible.free()
+		return "la scène '%s' n'a pas setup_patrouille() (script manquant/incompatible)" % scene_path
+	cible.name = "Ennemi"
+	add_child(cible)
+	cible.setup_patrouille(p.x, p.y, p.z, decalage)
+	return 
+
+const MAX_ENNEMIS := 8
 
 func _respawn_cibles():
 	for cible in get_tree().get_nodes_in_group("ennemis"):
