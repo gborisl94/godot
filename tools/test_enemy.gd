@@ -65,7 +65,9 @@ func _test_enemy() -> void:
 	if anim_player == null:
 		print("  AnimationPlayer: MANQUANT (sera créé à l'import FBX / ou absent)")
 	else:
-		print("  AnimationPlayer: %s" % anim_player.get_path())
+		# get_path() échoue si le node n'est pas dans l'arbre (instancié sans add_child)
+		var ap_name = anim_player.name if anim_player.is_inside_tree() else str(anim_player.name)
+		print("  AnimationPlayer: %s" % ap_name)
 		var anims = anim_player.get_animation_list()
 		print("  Animations (%d): %s" % [anims.size(), anims])
 		for wanted in ["idle", "run", "jump"]:
@@ -127,7 +129,9 @@ func _test_weapon() -> void:
 		# Pas bloquant: le code a un fallback Tween, mais on signale clairement.
 		print("  NOTE: pas d'AnimationPlayer -> fallback Tween côté jeu")
 	else:
-		print("  AnimationPlayer: %s" % anim_player.get_path())
+		# get_path() échoue si le node n'est pas dans l'arbre (instancié sans add_child)
+		var ap_name = anim_player.name if anim_player.is_inside_tree() else str(anim_player.name)
+		print("  AnimationPlayer: %s" % ap_name)
 		var anims = anim_player.get_animation_list()
 		print("  Animations (%d): %s" % [anims.size(), anims])
 		for a in anims:
