@@ -36,7 +36,7 @@ func _init():
 	print("=== OK ===")
 	quit(0)
 
-func _test_enemy_scene(scene_path: String, wanted_anims: Array, require_wanted: bool) -> Node:
+func _test_enemy_scene(scene_path: String, wanted_anims: Array, require_wanted: bool):
 	if not ResourceLoader.exists(scene_path):
 		_fail("scene introuvable: %s" % scene_path)
 		return null
@@ -218,7 +218,7 @@ func _resolve_anim_name(player: AnimationPlayer, candidats: Array) -> String:
 				return String(a)
 	return ""
 
-func _find_skeleton(node: Node) -> Skeleton3D:
+func _find_skeleton(node: Node):
 	if node is Skeleton3D:
 		return node
 	for child in node.get_children():
@@ -271,7 +271,7 @@ func _test_weapon() -> void:
 	inst.free()
 	print("arme GLB: OK")
 
-func _find_anim_player(node: Node) -> AnimationPlayer:
+func _find_anim_player(node: Node):
 	if node is AnimationPlayer:
 		return node
 	for child in node.get_children():

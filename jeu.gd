@@ -961,7 +961,7 @@ func _essayer_spawn_scene(scene_path: String, p: Vector3, decalage: float) -> St
 	cible.name = "Ennemi"
 	add_child(cible)
 	cible.setup_patrouille(p.x, p.y, p.z, decalage)
-	return 
+	return ""
 
 const MAX_ENNEMIS := 8
 
